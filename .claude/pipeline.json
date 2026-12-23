@@ -6,7 +6,8 @@
     "statusFieldId": "PVTSSF_lAHOACtBLs4Be56XzhZQszs",
     "options": {
       "Backlog": "f75ad846",
-      "Design": "47fc9ee4",
+      "Spec": "47fc9ee4",
+      "Plan": "3b76989b",
       "Build": "aba860b9",
       "Review": "15682e39",
       "Done": "98236657"
@@ -22,6 +23,9 @@
       "tests/integration/",
       "artifacts/"
     ]
+  },
+  "unit": {
+    "quietCommand": "uv run pytest -q -n auto"
   },
   "integration": {
     "dir": "tests/integration",

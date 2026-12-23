@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Fartt (Financial Analysis Real Time Trading) is an MCP server that gives an agent the tools to analyse stocks on Euronext and US exchanges, with Claude Code as the analyst and the operator's interface. It's decision support for personal use: the agent combines many signals (market data, technical indicators, support/resistance, fundamentals, market context, charts) into a view, and a journal scores every call afterwards against a world index ETF. The server owns data, risk limits and state; the agent can read the limits but never change them. It's a solo research project, not production infra.
 
-The plan is the PRD, `docs/product/stock-analysis-prd.md` (problem, users including the agent, the eight-step analysis procedure, tool surface, the three stages from paper trading to server-placed orders and their gates, the risk config, risks and open questions). It's delivered in epics on the board, in this order: **A** Data Foundation (#88), **B** Technical Analysis (#89), **C** Journal & Evaluation (#90), **D** Analysis Pipeline (#91; A–D are the walking skeleton, a full analysis on one ticker), then **H** Trade Plan & Risk (#95; paper trading starts), **F** Market Context (#93), **G** Fundamentals & Screening (#94), **K** News (#133), **E** Visualization (#92), **I** Validation (#96), **L** Saxo Market Data (#140; switched on when stage 2 starts), **J** Live Orders (#101). The letters are the order the epics were planned in; this is the order they're built in (decided at the walking-skeleton milestone). Stories are written just in time, one epic at a time. A story's design and implementation plan live in its issue, in the latest `role:design` comment (see Team workflow below). `docs/specs/` and `docs/plans/` hold the designs and plans of epics A and B, written before this workflow; they're history, and new ones aren't added there.
+The plan is the PRD, `docs/product/stock-analysis-prd.md` (problem, users including the agent, the eight-step analysis procedure, tool surface, the three stages from paper trading to server-placed orders and their gates, the risk config, risks and open questions). It's delivered in epics on the board, in this order: **A** Data Foundation (#88), **B** Technical Analysis (#89), **C** Journal & Evaluation (#90), **D** Analysis Pipeline (#91; A–D are the walking skeleton, a full analysis on one ticker), then **H** Trade Plan & Risk (#95; paper trading starts), **F** Market Context (#93), **G** Fundamentals & Screening (#94), **K** News (#133), **E** Visualization (#92), **I** Validation (#96), **L** Saxo Market Data (#140; switched on when stage 2 starts), **J** Live Orders (#101). The letters are the order the epics were planned in; this is the order they're built in (decided at the walking-skeleton milestone). Stories are written just in time, one epic at a time. A story's spec lives in its issue body and its plan in its pull request's body (see Team workflow below); stories built before the honeybees workflow have their design in the issue's latest `role:design` comment. `docs/specs/` and `docs/plans/` hold the designs and plans of epics A and B, written before this workflow; they're history, and new ones aren't added there.
 
 The project follows the [cookiecutter data science](https://drivendata.github.io/cookiecutter-data-science/) layout: `docs/` for the PRD (and the early designs and plans), `src/fartt` for library code, `tests/` for unit tests and `tests/integration/` for the integration tests.
 
@@ -95,7 +95,7 @@ claude -p --permission-prompts none --output-format stream-json --verbose \
 
 ## Development workflow and pull requests
 
-The general workflow and pull request flow come from the global `~/.claude/CLAUDE.md` (the `vanesterik/claude-config` repository); how a story moves from design to merge (roles, the design gate, who writes which tests, branch names) is the unity flow in Team workflow below. What's specific to this repository:
+The general workflow and pull request flow come from the global `~/.claude/CLAUDE.md` (the `vanesterik/claude-config` repository); how a story moves from design to merge (roles, the spec and plan gates, who writes which tests, branch names) is the honeybees flow in Team workflow below. What's specific to this repository:
 
 - There's no CI. Lefthook is the gate: pre-commit checks staged files and runs the tests, and pre-push runs the full suite on the whole repository (see Commands).
 - The repository allows rebase merging only and has `deleteBranchOnMerge` set, so only the local branch needs deleting after a merge.
@@ -128,58 +128,61 @@ gh project item-add 3 --owner vanesterik --url <issue-url>
 - **`fartt/visualization/`** — `candlestick_chart.py` (Bollinger/EMA/MACD/RSI overlays via `mplfinance`) and `plot_styles.py::apply_plot_styles` (shared tradingview-style `rcParams`).
 - **`fartt/constants.py`** — centralized string labels (column names, indicator labels) and a small colour palette, shared by the features and visualization code to avoid stringly-typed column name drift.
 
-<!-- unity:workflow:start -->
-## Team workflow (unity)
+<!-- honeybees:workflow:start -->
+## Team workflow (honeybees)
 
-This project is built by one developer and Claude in three roles per story: design -> build -> review. Design is a conversation with the developer (`/unity:design`). Build and review each run as their own agent with a **fresh context** (`unity:builder`, `unity:reviewer`), started one after the other by `/unity:ship`, or one at a time by `/unity:build` and `/unity:review`. `/unity:autopilot` does the same for every story in Build, top first, and also merges each one, but only through `pipeline.js merge`, which requires an approval on the pull request's head and green CI. The first story that can't get there ends the run. Each role is named after the board column it works in. GitHub is the only handoff between roles.
+This project is built by one developer and Claude: epic -> spec -> plan -> build -> review. Epic, spec and plan are conversations with the developer, in their session: `/honeybees:epic` splits a product research document into an epic whose stories are its sub-issues, `/honeybees:spec` writes a story's spec into the issue body, and `/honeybees:plan` writes its plan into the body of a draft pull request. Build and review each run as their own agent with a **fresh context** (`honeybees:builder`, `honeybees:reviewer`), started one at a time by `/honeybees:build` and `/honeybees:review`. `/honeybees:autopilot` does the same for every story in Plan, top first, and also merges each one, but only through `pipeline.js merge`, which requires an approval on the pull request's head and green CI. The first story that can't get there ends the run. GitHub is the only handoff.
 
-Testing the running system is not part of a story. The developer runs `/unity:test` when they choose (for example at the end of an epic): the `unity:tester` agent tests the whole project against the designs of the shipped stories, revisits the integration or E2E suite in its own pull request, and files every defect as a new story in Backlog.
+Testing the running system is not part of a story. The developer runs `/honeybees:test` when they choose (for example at the end of an epic): the `honeybees:tester` agent tests the whole project against the specs of the stories shipped since its last run (`/honeybees:test --all`: of every shipped story), revisits the integration or E2E suite in its own pull request, and files every defect as a new story in Backlog.
 
 ### Board
 
-GitHub Project columns are the workflow state. IDs live in `.claude/pipeline.json` (written by `/unity:init`). Picking an issue with `/unity:design` sets the flow in motion; from then on each role moves the issue to the next column, and `/unity:ship` starts the next agent only when the issue moved on. `/unity:status` shows every issue per column with the next command to run.
+GitHub Project columns are the workflow state; IDs live in `.claude/pipeline.json` (written by `/honeybees:init`). A column says what a story has: a spec, then a plan. `/honeybees:status` shows every issue per column with the next command to run.
 
 | Column | Meaning | Moved there by |
 | --- | --- | --- |
-| Backlog | Not picked up yet | the developer |
-| Design | Design in progress with the developer, posted on the issue for review | `/unity:design` at start |
-| Build | Design approved; implementation and unit tests (TDD), also rework | `/unity:design` once the developer approves the posted design in conversation; the reviewer on rejection |
+| Backlog | A story with a title only, and every open epic | `/honeybees:epic`, or the developer |
+| Spec | Approved spec in the issue body | `/honeybees:spec` once the developer approves the posted version |
+| Plan | Approved plan in the draft PR's body: ready to build | `/honeybees:plan` once the developer approves |
+| Build | Building, or reworking review findings | the builder when it starts; the reviewer on rejection |
 | Review | PR ready, final code review | the builder when every task is done |
-| Done | Merged | the board's "Item closed" workflow, when the merge closes the issue |
+| Done | Merged; an epic once all its stories are closed | the board's "Item closed" workflow |
 
-The developer's approval of the design is the one human gate. `/unity:design` posts the design on the issue while it stays in Design, the developer reads it there and approves the latest version in conversation, and only then does `/unity:design` move the issue to Build. The builder works only on issues in Build.
+The developer's approvals of the spec and of the plan are the human gates. A story autopilot couldn't get to `main` moves from Build to Plan with the `autopilot:stopped` label; moving it to Build is the signal to try again.
 
 ### Conventions
 
-- **Branch:** `feature/<issue>-<slug>` (e.g. `feature/42-guest-checkout`).
-- **PR body** contains `Closes #<issue>`.
-- **The design lives in the issue, the plan on the PR, neither in the repository.** The latest `role:design` comment is the design. The builder writes the implementation plan when it starts, against the current main, and posts it on the PR as a `role:plan` comment; nobody approves it. This overrides any convention that commits specs or plans as files (such as `docs/specs/` and `docs/plans/`), and the file-saving steps of planning skills: post the content as the comment instead.
-- **Role comments** start with a hidden marker so the next role can find them: `<!-- role:design v1 -->`, `<!-- role:plan -->`, `<!-- role:build -->`, `<!-- role:review -->`. A revised design is a new comment with a higher version; the latest one counts. The design is posted on the issue; build and review post on the PR, and each also leaves a one-line pointer on the issue (no marker), so the issue shows the whole flow.
-- **Acceptance criteria** are part of the design comment, numbered and testable from the outside:
+- **Epics** carry the `epic` label; their stories are their sub-issues, in the order they are specified and built.
+- **Branch:** `feature/<issue>-<slug>` (e.g. `feature/42-guest-checkout`), opened by `/honeybees:plan` with an empty `chore: plan #<issue>` commit that the builder drops.
+- **The spec is the issue body, the plan the PR body; neither is a file in the repository.** This overrides any convention that commits specs or plans as files (such as `docs/specs/` and `docs/plans/`), and the file-saving steps of planning skills.
+- **Markers:** the spec starts with `<!-- role:spec v1 -->` (a revision replaces the body with the next version), the plan with `<!-- role:plan -->`. The build result, a rework and the review are PR comments starting with `<!-- role:build -->` or `<!-- role:review -->`, each a single heading line with its counts, then only what needs attention.
+- **The plan's header line** names the builder's model (`haiku` for a small plan, otherwise `sonnet`; rework always `sonnet`) and the pattern skills the builder and the reviewer load.
+- **PR body** contains `Closes #<issue>`, in the plan's header line.
+- **Acceptance criteria** are part of the spec, numbered and testable from the outside:
 
   ```markdown
-  <!-- role:design v1 -->
-  ## Design
+  <!-- role:spec v1 -->
+  ## Context
   ...
   ## Acceptance criteria
   - AC1: A guest can complete checkout without creating an account
   - AC2: An invalid email address shows an inline error and blocks submission
   ```
 
-  Every role refers to criteria by ID: tests are tagged `@AC2`, review checks that each one is met, and `/unity:test` tests them against the running system.
+  Every role refers to criteria by ID: plan tasks name the ones they serve, tests are tagged `@AC2`, review shows the ones not met, and `/honeybees:test` tests them against the running system.
 
 ### Testing responsibilities
 
-- **Build** owns unit tests, written test-first.
-- **`/unity:test`** owns the integration tests, the E2E tests, or both, as chosen at `/unity:init` (`pipeline.js test-kinds` prints the choice), and never changes application code or unit tests. The builder and the reviewer leave them alone.
-- **A story never waits for integration or E2E tests.** Keep them out of the checks a story's PR must pass; a story that breaks one is dealt with by the next `/unity:test`.
+- **Build** owns unit tests, written test-first. The builder and the reviewer run them with `unit.quietCommand` of `.claude/pipeline.json` (`pipeline.js unit-command` prints it), which shows only the failures and the totals.
+- **`/honeybees:test`** owns the integration tests, the E2E tests, or both, as chosen at `/honeybees:init` (`pipeline.js test-kinds` prints the choice), and never changes application code or unit tests. The builder and the reviewer leave them alone.
+- **A story never waits for integration or E2E tests.** Keep them out of the checks a story's PR must pass; a story that breaks one is dealt with by the next `/honeybees:test`.
 
 ### Integration testing
 
-<!-- Kept by /unity:init when the project has integration tests, removed otherwise; adjust as needed. write-system-test reads this section. -->
+<!-- Kept by /honeybees:init when the project has integration tests, removed otherwise; adjust as needed. write-system-test reads this section. -->
 
 - Integration test directory: `tests/integration/` (pytest; `integration.dir` in `.claude/pipeline.json`)
 - Run every integration test: `uv run pytest tests/integration -m "integration and not network" -n auto` (`integration.runCommand`). Offline only, unlike `task test:integration`, which also runs the tests marked `network`: those call Yahoo and are for checking a runtime dependency update (Dependabot), so a Yahoo outage is never taken for a defect. `task test` skips them all.
 - How the tests start or call the system: each test starts the server from `.mcp.json`'s command (`uv run fartt`) over stdio with `FARTT_ASSETS_DIR` set to a temporary folder, and talks to it through the MCP SDK's `Client`; nothing to start beforehand, everything runs in the PR checkout. The surface under test is the MCP server in `src/fartt/server/` as a process: it starts, lists and answers every tool and prompt, keeps its journal across a restart, writes only JSON-RPC to stdout and refuses a bad risk config. The suite is a smoke set: what each tool returns belongs in the unit tests, which drive the same tools in process; add an integration test only for what a process run catches and they can't.
 - Test data: a copy of the checked-in snapshot `tests/integration/snapshot/` (the `seeded_assets` fixture), with the server on `snapshot.OFFLINE`: its clock pinned to the snapshot's moment and Yahoo out of reach. Each test writes its own journal. A new test uses this unless it's about Yahoo's own answer.
-<!-- unity:workflow:end -->
+<!-- honeybees:workflow:end -->
