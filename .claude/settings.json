@@ -1,14 +1,14 @@
 {
+  "enabledPlugins": {
+    "honeybees@honeybees": true
+  },
   "extraKnownMarketplaces": {
-    "unity": {
+    "honeybees": {
       "source": {
         "source": "github",
-        "repo": "vanesterik/unity"
+        "repo": "vanesterik/honeybees"
       },
       "autoUpdate": true
     }
-  },
-  "enabledPlugins": {
-    "unity@unity": true
   }
 }
