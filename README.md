@@ -33,7 +33,7 @@ The agent can read the risk limits but not change them. They include at most 2% 
 
 | Stage | What happens | Opens when |
 | --- | --- | --- |
-| 1. Paper | Every plan is paper traded and scored | Now |
+| 1. Paper | Every plan is paper traded and scored | Market context, fundamentals and earnings dates are built, so a buy is properly researched |
 | 2. Small real positions | The investor places the plans by hand | At least 3 months and 30 closed plans, with a positive excess return after costs |
 | 3. Server-placed orders | The server places each order, with its stop, after approval | Those results hold for 3 more months with real money |
 
@@ -79,6 +79,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 
 ### Good to know
 
+- **Until stage 1 opens, only do practice runs:** add "don't record anything" to the request, so the journal stays empty.
 - **Slash commands** do the same as asking: `/mcp__fartt__analyze_ticker ASML.AS` and `/mcp__fartt__daily_checkin`.
 - **Never delete `assets/journal/`.** It's the record of every call, it can't be rebuilt, and it isn't in git. `assets/stocks/` is only a cache and is safe to delete.
 - **Risk limits and trading costs** are in `assets/risk.toml`. Restart the session after changing them.

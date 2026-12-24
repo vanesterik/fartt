@@ -212,16 +212,17 @@ Built in the order of this table (decided 2026-11-05, at the walking-skeleton mi
 | D. Analysis Pipeline | #91 | The procedure as an MCP prompt; the permission profile |
 | | | **Milestone: walking skeleton.** A full analysis runs end to end on one ticker. |
 | H. Trade Plan & Risk | #95 | Risk config, `plan_trade`, paper portfolio, kill switch |
-| | | **Milestone: paper trading starts.** The 3-month clock for the first gate runs from here. |
 | F. Market Context | #93 | `get_market_regime`, `get_sector_strength` |
-| G. Fundamentals & Screening | #94 | `get_fundamentals`, `compare_peers`, `screen`, `get_events`, `estimate_value` |
+| G. Fundamentals & Screening, first part | #94 | `get_fundamentals`, `get_events` |
+| | | **Milestone: paper trading starts.** The clocks for the first gate (3 months) and the deadline (18 months) run from the first recorded plan after this. |
+| G. Fundamentals & Screening, the rest | #94 | `screen`, `compare_peers`, `estimate_value` |
 | K. News | #133 | `get_news`, and news as a journal signal |
 | E. Visualization | #92 | `render_chart` with indicator panels |
 | I. Validation | #96 | `backtest_rule`, walk-forward checks |
 | L. Saxo Market Data | #140 | `SaxoProvider` behind `DataProvider`; candles and quotes switch to Saxo when stage 2 starts |
 | J. Live Orders | #101 | Saxo order placement with approval, behind the stage 2 → 3 gate |
 
-Paper trading starts once epic H lands, so H comes straight after the walking skeleton: every month it waits pushes the first gate back a month. Before then, decisions are journalled and scored, but not as sized plans. F, G and K land while the paper clock runs, so the system changes during it; the gate judges the procedure as a whole, and `get_performance` splits results per signal, so what each addition contributed stays visible. F comes first of the three: it's small, and the index against its 200-day average is the best-supported filter after trend. E comes after them, since the agent works from numbers and charts mostly help the operator check its work. L is built during the paper months and switched on when the stage 1 gate passes, which is when stage 2 starts: at the earliest 3 months after H lands, and only if the gate's results hold.
+Paper trading starts once the tools a researched buy needs are there (decided 2026-12-24): epic F, and `get_fundamentals` and `get_events` from epic G, which come first in that epic. Epic H made paper trading possible, but with steps 1 to 4 skipped a buy would rest on the chart alone, and every closed plan counts towards the deadline in section 6. The cost is that the first gate moves back by the same time, so the starting line is fixed here: nothing else is added to it. Until then, analyses are practice runs that aren't recorded. The rest of G (`screen`, `compare_peers`, `estimate_value`) and K land while the paper clock runs, so the system still changes during it; the gate judges the procedure as a whole, and `get_performance` splits results per signal, so what each addition contributed stays visible. F comes first: it's small, and the index against its 200-day average is the best-supported filter after trend. E comes after them, since the agent works from numbers and charts mostly help the operator check its work. L is built during the paper months and switched on when the stage 1 gate passes, which is when stage 2 starts: at the earliest 3 months after paper trading starts, and only if the gate's results hold.
 
 ### Stories
 
@@ -266,7 +267,7 @@ Stories are written just in time, one epic at a time, as GitHub issues in the Us
 ## 10. Open Questions
 
 1. **Benchmark.** Decided in epic C: IWDA (`IWDA.AS`).
-2. **Order of epics E–K.** Decided 2026-11-05 at the walking-skeleton milestone: H, F, G, K, E, I, L, J (section 7).
+2. **Order of epics E–K.** Decided 2026-11-05 at the walking-skeleton milestone: H, F, G, K, E, I, L, J. Refined 2026-12-24: paper trading starts partway through G (section 7).
 3. 🔵 **Costs per exchange:** decided in #149 (section 6): Saxo's commissions, maximums and currency conversion fee, and the French, Italian and Irish taxes and the Irish levy, per exchange in `assets/risk.toml`. Still open: whether 0.1% slippage per leg matches real fills.
 4. **Horizon of a call.** Decided: each call records its own horizon, 5 to 60 sessions, and the procedure uses 20. A plan closes at its stop, its target or that horizon, whichever comes first.
 5. 🔵 **Macro events** for step 1: which source, given that yfinance doesn't provide an economic calendar. Decided in epic F's design.
