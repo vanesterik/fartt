@@ -1,14 +1,18 @@
 # Stock Analysis MCP — PRD
 
 **Date:** 2026-10-29
-**Status:** Approved (2026-10-29)
+**Status:** Approved (2026-10-29); aim, success metrics and deadline revised 2026-12-24
 **Owner:** Koen van Esterik
 
 Gaps are tagged inline: 🔶 **Assumption** (plausible, not yet validated) and 🔵 **Open question** (unknown, needs a decision or discovery). Section 10 collects the open questions.
 
 ## 1. Executive Summary
 
-We're building an MCP server that turns Claude Code into a disciplined stock analyst for one private investor, who today picks Euronext and US stocks partly on gut feeling. The agent follows the same eight-step procedure on every analysis (market context, sector, screening, fundamentals, technicals, trade plan, execution, review). Each analysis ends in a sized trade plan within risk limits that only the server can change, and in a journal entry that is scored automatically against a world index ETF. Paper trading comes first. Real money follows only when the journal shows a positive excess return after costs over at least 30 closed plans. Orders placed by the server, each approved by hand, come last and behind a second gate.
+Fartt helps one private investor make disciplined stock decisions: every buy is researched, sized and given an exit before any money moves. It then keeps an honest score of whether those decisions beat simply holding a world index ETF. Better decisions come first; knowing whether they beat the index comes second.
+
+It's an MCP server that turns Claude Code into the analyst, for an operator who today picks Euronext and US stocks partly on gut feeling. The agent follows the same eight-step procedure on every analysis (market context, sector, screening, fundamentals, technicals, trade plan, execution, review). Each analysis ends in a journal entry, with a sized trade plan when it's a buy. The plan stays within risk limits the agent can't change, and every call is scored against the ETF.
+
+Paper trading comes first. Real money follows only when the journal shows a positive excess return after costs over at least 30 closed plans. The end state is a server that places the orders the operator approves, behind a second gate. There's also a way out: if the plans still trail the index after 60 closed plans or 18 months, whichever comes first, the operator stops picking stocks and holds the ETF.
 
 ## 2. Problem Statement
 
@@ -42,7 +46,7 @@ The first three cost money directly. The fourth makes it likely. The fifth hides
 
 - A solo private investor with a technical background who runs Claude Code and this server on their own machine.
 - **Rhythm:** a short check-in every trading day after the US close (positions against their plans, calls whose horizon passed), plus deeper analyses whenever a ticker or the market calls for one.
-- **Wants:** a procedure that's followed every time, plans with an exit and a size before any money moves, and an honest record that says whether this beats the index.
+- **Wants, in this order:** better decisions (a procedure that's followed every time, and plans with an exit and a size before any money moves), then an honest record that says whether they beat the index.
 - **Doesn't want:** a product, customers, or signals to sell. This is for personal use only.
 
 ### Secondary user: the agent (Claude Code)
@@ -55,15 +59,17 @@ The first three cost money directly. The fourth makes it likely. The fifth hides
 
 ### Why now?
 
-The operator picks stocks today, with their own money, and the five problems above cost money on every pick. An MCP server with Claude Code as the analyst is cheap to build for one person, and a journal scored against the index answers within months whether the effort beats simply holding it.
+The operator picks stocks today, with their own money, and the five problems above cost money on every pick. An MCP server with Claude Code as the analyst is cheap to build for one person, and the discipline helps from the first pick. A journal scored against the index then shows, by a fixed deadline (section 6), whether the effort beats simply holding it.
 
 ### End state
 
-The server places real orders through Saxo, each approved by the operator, for trade plans the agent proposed and the server checked against the risk limits. It gets there in three stages, each opened by a gate in section 6:
+The server places real orders through Saxo, each approved by the operator, for trade plans the agent proposed and the server checked against the risk limits. This serves the first aim, better decisions: the server places the stop together with the entry, so the exit plan is carried out and not just written down. It gets there in three stages, each opened by a gate in section 6:
 
 1. **Paper:** every trade plan is paper traded, and the journal scores it.
 2. **Small real positions, placed by hand:** the operator places the agent's plans in Saxo personally, in small amounts. The server never touches the real account.
 3. **Server-placed orders, approved by hand:** epic J places the orders through Saxo's OpenAPI after the operator approves each one.
+
+The deadline in section 6 holds in every stage: reaching stage 3 doesn't cancel it.
 
 ### Broker and data
 
@@ -72,7 +78,7 @@ The server places real orders through Saxo, each approved by the operator, for t
 
 ## 5. Solution Overview
 
-An MCP server (`fartt serve`, started by Claude Code from `.mcp.json`) that owns all data, risk limits and state. The agent analyses; the server measures and enforces.
+An MCP server (`uv run fartt`, started by Claude Code from `.mcp.json`) that owns all data, risk limits and state. The agent analyses; the server measures and enforces.
 
 ### Principles
 
@@ -141,15 +147,20 @@ Tool names and outputs are settled in each epic's design; this table is the inte
 
 ## 6. Success Metrics
 
-### Primary metric
+The two aims are measured separately, in their order: a disciplined process can still trail the index, and a lucky one can beat it.
 
-**Excess return after costs**: the average return of closed trade plans, after fees and slippage, minus the return of a world index ETF over the same holding periods. 🔵 VWCE or IWDA as the benchmark is decided in epic C's design.
+### Primary metric: disciplined decisions
 
-### Secondary metrics
+**Procedure adherence:** the share of stock buys that followed the process: every available step run in order, a plan with an entry, a stop, a target and a size within the risk limits, and an entry in the journal before the money moved. The target is all of them. The server already refuses to record a buy without a plan. 🔶 Whether every step ran, and whether a stock was bought outside Fartt, isn't measured by a tool; the operator judges it in review.
+
+### Second metric: beating the index
+
+**Excess return after costs:** the average return of closed trade plans, after fees and slippage, minus the return of the benchmark, IWDA (`IWDA.AS`), over the same holding periods. This decides the gates and the deadline below.
+
+### Supporting metrics
 
 - **Hit rate:** the share of closed plans that reached their target before their stop. It's read together with the average reward-to-risk, because a 40% hit rate at 2:1 has positive expectancy.
-- **Procedure adherence:** the share of analyses that ran every available step in order and ended in the journal.
-- **Step value:** for each step, whether calls that used it scored better than calls that didn't (reviewed, not optimised).
+- **Step value:** for each step, whether calls that used it scored better than calls that didn't (reviewed, not optimised). This is how the process improves while the plans trail the index.
 
 ### Gate: stage 1 (paper) → stage 2 (small real positions, placed by hand)
 
@@ -160,6 +171,12 @@ Tool names and outputs are settled in each epic's design; this table is the inte
 ### Gate: stage 2 → stage 3 (server-placed orders, approved by hand)
 
 - The stage 1 gate's results hold for 3 more months with real, small positions.
+
+### Deadline: when to stop
+
+Judged at 60 closed plans, or 18 months after the first recorded plan, whichever comes first. Paper and real plans both count. If the average excess return after costs isn't above zero by then, the operator stops picking stocks and holds the index ETF. Until then, trailing the index is a reason to improve the process, not to stop.
+
+The gates protect real money; the deadline protects against going on forever. 60 plans is still a small sample, so a narrow result either way can be luck. 🔶 The numbers are a judgement, not a calculated threshold.
 
 ### Guardrails (the default risk config, enforced by the server)
 
@@ -181,7 +198,7 @@ At this portfolio size the minimums and the currency conversion weigh more than 
 
 ### Epic hypothesis
 
-If we give Claude Code a fixed analysis procedure, tools that turn data into compact signals, server-enforced risk limits, and a journal that scores every call against a world index ETF, then the operator's stock picks will be planned, sized and timed rather than made on gut feeling. Whether that beats the index will be known from evidence before real money is involved.
+If we give Claude Code a fixed analysis procedure, tools that turn data into compact signals, server-enforced risk limits, and a journal that scores every call against a world index ETF, then the operator's stock picks will be planned, sized and timed rather than made on gut feeling. Whether that beats the index is judged on evidence: at the first gate, before real money is involved, and finally at the deadline.
 
 ### Epics
 
@@ -248,8 +265,9 @@ Stories are written just in time, one epic at a time, as GitHub issues in the Us
 
 ## 10. Open Questions
 
-1. 🔵 **Benchmark:** VWCE or IWDA. Decided in epic C's design.
+1. **Benchmark.** Decided in epic C: IWDA (`IWDA.AS`).
 2. **Order of epics E–K.** Decided 2026-11-05 at the walking-skeleton milestone: H, F, G, K, E, I, L, J (section 7).
 3. 🔵 **Costs per exchange:** decided in #149 (section 6): Saxo's commissions, maximums and currency conversion fee, and the French, Italian and Irish taxes and the Irish levy, per exchange in `assets/risk.toml`. Still open: whether 0.1% slippage per leg matches real fills.
-4. 🔵 **Horizon of a call:** fixed per call (chosen by the agent), or the plan's stop/target with a maximum holding period. Decided in epic C's design.
+4. **Horizon of a call.** Decided: each call records its own horizon, 5 to 60 sessions, and the procedure uses 20. A plan closes at its stop, its target or that horizon, whichever comes first.
 5. 🔵 **Macro events** for step 1: which source, given that yfinance doesn't provide an economic calendar. Decided in epic F's design.
+6. 🔵 **Real positions in the journal:** how fills placed by hand in stage 2 are recorded, so that they count towards the second gate and the deadline. To be decided before stage 2 starts.
