@@ -59,26 +59,27 @@ task setup
 task analyse
 ```
 
-This starts a Claude Code session that can use only Fartt's tools: no shell, files or web. Then run the procedure for a ticker, or ask in plain words ("analyse ASML.AS"):
+This starts a Claude Code session that can use only Fartt's tools: no shell, files or web. Then ask in plain words, and the agent follows the procedure:
 
 ```
-/mcp__fartt__analyze_ticker ASML.AS
+> analyse ASML.AS
 ```
 
 Tickers use Yahoo's format: `AAPL` for a US listing, and a suffix for Euronext: `.AS` Amsterdam, `.PA` Paris, `.BR` Brussels, `.LS` Lisbon, `.MI` Milan, `.IR` Dublin, `.OL` Oslo.
 
 ### Check in daily
 
-In the same kind of session, after the US close:
+After the US close, start a session with `task analyse` and ask:
 
 ```
-/mcp__fartt__daily_checkin
+> do the daily check-in
 ```
 
 It settles the paper positions, scores what's due, and reports the portfolio and the progress towards stage 2.
 
 ### Good to know
 
+- **Slash commands** do the same as asking: `/mcp__fartt__analyze_ticker ASML.AS` and `/mcp__fartt__daily_checkin`.
 - **Never delete `assets/journal/`.** It's the record of every call, it can't be rebuilt, and it isn't in git. `assets/stocks/` is only a cache and is safe to delete.
 - **Risk limits and trading costs** are in `assets/risk.toml`. Restart the session after changing them.
 - **After the kill switch trips,** run `get_portfolio` in a session first, then `task reset-kill-switch -- --note "why"` in a shell.
