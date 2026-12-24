@@ -2,92 +2,108 @@
 
 # Fartt
 
-**Fartt** is an [MCP](https://modelcontextprotocol.io) server that gives an AI agent the tools to analyse stocks on Euronext and US exchanges: market data, technical indicators, support and resistance, fundamentals, market context and charts, with a journal that scores every call afterwards. [Claude Code](https://claude.com/claude-code) is the analyst and the operator's interface. It stands for **F**inancial **A**nalysis **R**eal **T**ime **T**rading.
+**Fartt helps one private investor make disciplined stock decisions, and keeps an honest score of whether they beat simply holding a world index ETF.**
 
-## Motivation
+It's an [MCP](https://modelcontextprotocol.io) server that turns [Claude Code](https://claude.com/claude-code) into a stock analyst for Euronext and US exchanges. The agent does the analysis. The server owns the data, the risk limits and the journal.
 
-Fartt is decision support for personal investing: it helps make disciplined decisions about stocks, it doesn't sell signals, and it isn't a product. The agent combines many signals into an informed view rather than trusting a single model, and whether that view has any edge is measured in the journal, not assumed. Paper trading comes first; real money only if the journal shows a real hit rate.
+## Why it exists
 
-## Name
+Picking stocks partly on gut feeling goes wrong in familiar ways:
 
-The name **Fartt** is an abbreviation play on the title "Financial Analysis Real Time Trading". It is also a nod to Fart, the gaseous being who appeared in the episode [Mortynight Run](https://www.imdb.com/title/tt4832254/) of the Rick and Morty series. There is a bit of musical part in the episode, which I really enjoyed. The name **Fartt** is a homage to that episode.
+1. **No exit plan.** Losers are held too long, winners sold too early.
+2. **Position size by feel.** One bad pick hurts more than it should.
+3. **Bad timing.** The right stock, bought at a local top or just before earnings.
+4. **Too little research.** Acting on a headline, a tip or a chart.
+5. **No record.** Nothing shows whether the picks beat the index.
 
-## Project Status
+Fartt is built against those five. Better decisions come first: every buy is researched, sized and given an exit before any money moves. Knowing whether those decisions beat the index comes second.
 
-This is a solo research project. The plan is in the [PRD](docs/product/stock-analysis-prd.md), and the work is delivered in epics on the [project board](https://github.com/users/vanesterik/projects/3), starting with [Data Foundation](https://github.com/vanesterik/fartt/issues/88). Epics A to D form the walking skeleton: a full analysis running end to end on one ticker.
+An AI agent could easily make this worse, because it's good at telling a convincing story from mixed signals. So its reasoning is never the proof. Every call it makes is recorded when it's made and scored later.
 
-## Installation
+## How it works
 
-The project's commands run through [Task](https://taskfile.dev) and [uv](https://docs.astral.sh/uv/), on Python 3.14 (pinned in `.python-version`; uv installs it if needed). With both installed (for example `mise use -g aqua:go-task/task`), install the project and its git hooks with:
+1. **Analyse.** The agent follows the same eight-step procedure for every stock: market context, sector, screening, fundamentals, technicals, trade plan, execution and review. Steps that don't have tools yet are reported as skipped.
+2. **Decide.** Each analysis ends in a recorded call: `buy` or `pass`. A buy needs a plan with an entry, a stop, a target and a size, and the server refuses a plan that breaks a risk limit.
+3. **Paper trade.** The server fills and closes each plan on real daily prices, with trading costs.
+4. **Score.** Every call and every closed plan is compared with a world index ETF (IWDA) over the same period.
+
+The agent can read the risk limits but not change them. They include at most 2% of the portfolio at risk per position, a reward of at least twice the risk, and a kill switch that blocks new plans when the portfolio falls 16% below its peak.
+
+## Where it's going
+
+| Stage | What happens | Opens when |
+| --- | --- | --- |
+| 1. Paper | Every plan is paper traded and scored | Now |
+| 2. Small real positions | The investor places the plans by hand | At least 3 months and 30 closed plans, with a positive excess return after costs |
+| 3. Server-placed orders | The server places each order, with its stop, after approval | Those results hold for 3 more months with real money |
+
+There's a way out too. If the plans still trail the index after 60 closed plans or 18 months, whichever comes first, the conclusion is to stop picking stocks and buy the ETF.
+
+**Built so far:** market data, technical analysis, the journal and its scoring, the analysis procedure, and trade plans with paper trading. **Next:** market context, fundamentals and screening, news, charts, rule validation, Saxo market data and live orders. The [project board](https://github.com/users/vanesterik/projects/3) has the current state, and the [PRD](docs/product/stock-analysis-prd.md) has the full reasoning.
+
+This is a personal research project: not a product, not financial advice, and not a source of signals.
+
+## Using it
+
+### Install
+
+You need [uv](https://docs.astral.sh/uv/), [Task](https://taskfile.dev) (for example `mise use -g aqua:go-task/task`) and Claude Code. uv installs the right Python if needed. No API keys are required.
 
 ```bash
 task setup
 ```
 
-`task --list` shows the other commands, such as `task check` to run every check the git hooks run.
+### Analyse a stock
 
-## Usage
-
-Open Claude Code in the repository and ask about a stock. The MCP server is registered in `.mcp.json`, so Claude Code starts it (`uv run fartt`) and calls its tools; there is no command to run by hand.
-
-```
-> How has ASML.AS traded over the last three months?
+```bash
+task analyse
 ```
 
-The server has three tools so far: `get_candles` returns a ticker's newest closed daily sessions, `get_quote` its latest price, bid/ask spread, today's volume against its 20-session average, and whether its market is open, and `get_indicators` its moving averages, RSI, MACD, ATR and volume, each with its state. Tickers use Yahoo's format: `AAPL` for a US listing, `ASML.AS` for Euronext Amsterdam (`.PA`, `.BR`, `.LS`, `.MI`, `.IR` and `.OL` for the other Euronext markets). The first call for a ticker fetches its full history from Yahoo Finance (through [yfinance](https://github.com/ranaroussi/yfinance)) into `assets/stocks/<TICKER>/`; later calls fetch only what's new, and rebuild the history when a split appears. Prices are split-adjusted, not dividend-adjusted; dividends and splits are kept separately. No API keys are needed. To move the cache elsewhere, copy `.env.example` to `.env` and set `FARTT_ASSETS_DIR`.
-
-## Project Structure
-
-The project follows the [cookiecutter data science project template](https://drivendata.github.io/cookiecutter-data-science/) layout, adapted to how this project actually works:
+This starts a Claude Code session that can use only Fartt's tools: no shell, files or web. Then run the procedure for a ticker, or ask in plain words ("analyse ASML.AS"):
 
 ```
-    ├── LICENSE
-    ├── README.md          <- The top-level README for developers using this project.
-    │
-    ├── assets             <- The stock cache: assets/stocks/<TICKER>/ (not in git).
-    │
-    ├── docs
-    │   ├── product        <- The PRD for the stock analysis MCP.
-    │   ├── specs          <- Design docs for individual pieces of work.
-    │   └── plans          <- Implementation plans.
-    │
-    ├── tests              <- Unit tests, mirroring the src/fartt layout.
-    │
-    ├── pyproject.toml     <- Project + dependency config (managed with `uv`).
-    ├── .python-version    <- The pinned Python version (3.14).
-    ├── Taskfile.yml       <- Everyday commands (`task --list`).
-    ├── .mcp.json          <- Registers the MCP server for Claude Code.
-    ├── .env.example       <- Template for .env, the server's settings (not in git).
-    │
-    └── src/fartt           <- Source code for use in this project.
-        ├── stock_cache.py <- Per-ticker cache of daily candles, dividends, splits and listing.
-        ├── constants.py   <- Shared column names, indicator labels, colour palette.
-        │
-        ├── data           <- Market data, behind an interface so the provider stays swappable.
-        │   ├── provider.py          <- The DataProvider Protocol and its errors.
-        │   ├── types.py             <- Candle, Dividend, Split, History, Listing, Quote.
-        │   ├── sessions.py          <- Ticker suffix to exchange calendar; closed sessions.
-        │   └── yfinance_provider.py <- Its yfinance implementation.
-        │
-        ├── server         <- The MCP server.
-        │   └── server.py      <- build_server(), its tools, and main() (the `fartt` console script).
-        │
-        ├── features       <- Calculations over Polars DataFrames and return series.
-        │   ├── calculate_technical_indicators.py  <- Bollinger Bands, EMA, MACD, RSI via TA-Lib.
-        │   ├── technical_indicators_config.py
-        │   ├── calculate_candle_returns.py        <- Signed percent change per candle.
-        │   └── calculate_trade_returns.py         <- A long-only backtest with costs and stops.
-        │
-        └── visualization  <- Matplotlib plotting helpers.
-            ├── candlestick_chart.py  <- Candles with indicator overlays (mplfinance).
-            └── plot_styles.py        <- Shared rcParams.
+/mcp__fartt__analyze_ticker ASML.AS
 ```
+
+Tickers use Yahoo's format: `AAPL` for a US listing, and a suffix for Euronext: `.AS` Amsterdam, `.PA` Paris, `.BR` Brussels, `.LS` Lisbon, `.MI` Milan, `.IR` Dublin, `.OL` Oslo.
+
+### Check in daily
+
+In the same kind of session, after the US close:
+
+```
+/mcp__fartt__daily_checkin
+```
+
+It settles the paper positions, scores what's due, and reports the portfolio and the progress towards stage 2.
+
+### Good to know
+
+- **Never delete `assets/journal/`.** It's the record of every call, it can't be rebuilt, and it isn't in git. `assets/stocks/` is only a cache and is safe to delete.
+- **Risk limits and trading costs** are in `assets/risk.toml`. Restart the session after changing them.
+- **After the kill switch trips,** run `get_portfolio` in a session first, then `task reset-kill-switch -- --note "why"` in a shell.
+- **Prices** come from Yahoo Finance through [yfinance](https://github.com/ranaroussi/yfinance): daily, delayed and unofficial.
+
+## Finding your way around
+
+| Path | What's there |
+| --- | --- |
+| `docs/product/` | The PRD: the problem, the stages, the risk limits and the open questions |
+| `src/fartt/server/` | The MCP server and its tools |
+| `src/fartt/procedure.py` | The analysis procedure and the daily check-in |
+| `src/fartt/data/`, `stock_cache.py` | Market data and its cache |
+| `src/fartt/technical/` | Indicators, trend, support and resistance |
+| `src/fartt/trade_plan.py`, `positions.py`, `portfolio.py` | Plans, paper trading and the portfolio |
+| `src/fartt/journal.py`, `scoring.py`, `performance.py` | The journal, its scores and the results |
+| `assets/` | The risk limits, the journal and the price cache |
+| `CLAUDE.md` | The detailed technical reference, also read by Claude Code |
+
+`task --list` shows every command, and `task check` runs all the checks the git hooks run.
+
+## The name
+
+**Fartt** stands for **F**inancial **A**nalysis **R**eal **T**ime **T**rading. It's also a nod to Fart, the gaseous being from the [Mortynight Run](https://www.imdb.com/title/tt4832254/) episode of [Rick and Morty](https://www.imdb.com/title/tt2861424/), whose musical number I really enjoyed.
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## Acknowledgements
-
-- [Rick and Morty](https://www.imdb.com/title/tt2861424/)
-- [Cookiecutter Data Science](https://drivendata.github.io/cookiecutter-data-science/)
+MIT, see [LICENSE](LICENSE).
