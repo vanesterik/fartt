@@ -151,7 +151,7 @@ The two aims are measured separately, in their order: a disciplined process can 
 
 ### Primary metric: disciplined decisions
 
-**Procedure adherence:** the share of stock buys that followed the process: every available step run in order, a plan with an entry, a stop, a target and a size within the risk limits, and an entry in the journal before the money moved. The target is all of them. The server already refuses to record a buy without a plan. 🔶 Whether every step ran, and whether a stock was bought outside Fartt, isn't measured by a tool; the operator judges it in review.
+**Procedure adherence:** the share of stock buys that followed the process: every available step run in order, a plan with an entry, a stop, a target and a size within the risk limits, and an entry in the journal before the money moved. The target is all of them. The server already refuses to record a buy without a plan. The operator buys no stocks outside Fartt, so the journal covers every buy. 🔶 Whether every step ran isn't measured by a tool; the operator judges it in review.
 
 ### Second metric: beating the index
 
