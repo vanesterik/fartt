@@ -14,6 +14,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
+from fartt.config_file import ConfigFileError
 from fartt.data import (
     FX_SUFFIX,
     SUFFIX_CALENDARS,
@@ -49,6 +50,7 @@ from fartt.journal import (
     Score,
     Signal,
 )
+from fartt.market_config import MARKET_FILE, MarketConfig, load_market_config
 from fartt.performance import (
     MAX_TICKERS,
     MIN_CALLS,
@@ -89,7 +91,6 @@ from fartt.risk_config import (
     ExchangeCosts,
     Limits,
     RiskConfig,
-    RiskConfigError,
     load_risk_config,
 )
 from fartt.scoring import RATE_DECIMALS, Unscorable, score_call, score_plan
@@ -1689,13 +1690,17 @@ def _prompt_ticker(ticker: str) -> str:
 
 
 def build_server(
-    cache: StockCache, journal: Journal, risk_config: RiskConfig
+    cache: StockCache,
+    journal: Journal,
+    risk_config: RiskConfig,
+    market_config: MarketConfig,
 ) -> MCPServer:
     """
     Build the MCP server on `cache`, which also supplies the provider (for
     quotes) and the clock (for market hours and the time a call is
-    recorded), `journal`, where calls are recorded, and `risk_config`, the
-    operator's limits and costs, read once at start.
+    recorded), `journal`, where calls are recorded, `risk_config`, the
+    operator's limits and costs, and `market_config`, the operator's market
+    indices and volatility threshold, both read once at start.
 
     A factory rather than a module-level server, so tests can pass a cache
     over an in-memory provider and connect with the SDK's in-memory client.
@@ -2755,11 +2760,13 @@ def main() -> None:
     clock = clock_from_env()
     try:
         risk_config = load_risk_config(assets_dir / RISK_FILE)
-    except RiskConfigError as error:
+        market_config = load_market_config(assets_dir / MARKET_FILE)
+    except ConfigFileError as error:
         raise SystemExit(str(error)) from error
     logger.info(f"Serving stocks cached in {assets_dir} over stdio")
     build_server(
         StockCache(YFinanceProvider(clock=clock), assets_dir, clock=clock),
         Journal(assets_dir / "journal"),
         risk_config,
+        market_config,
     ).run()

@@ -11,7 +11,7 @@ from fartt.risk_config import RISK_FILE
 from fartt.server import build_server
 from fartt.server import server as server_module
 from fartt.stock_cache import StockCache
-from tests.fakes import RISK_CONFIG, FakeProvider
+from tests.fakes import MARKET_CONFIG, RISK_CONFIG, FakeProvider
 from tests.test_plan_trade import TRIPPED_VALUE, provider, trip
 from tests.test_server import AFTER_CLOSE, ROOT, cache_for, journal_of
 
@@ -84,7 +84,9 @@ async def test_after_the_reset_get_portfolio_shows_it(tmp_path: Path) -> None:
     kill_switch.reset(cache, journal_of(cache), RISK_CONFIG, "gap on ASML")
     fake.reachable = True
 
-    async with Client(build_server(cache, journal_of(cache), RISK_CONFIG)) as client:
+    async with Client(
+        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+    ) as client:
         result = await client.call_tool("get_portfolio", {})
 
     content = result.structured_content
@@ -193,7 +195,9 @@ async def test_no_tool_resets_the_kill_switch_or_changes_the_limits(
 ) -> None:
     # @AC7
     cache = cache_for(provider(), tmp_path)
-    async with Client(build_server(cache, journal_of(cache), RISK_CONFIG)) as client:
+    async with Client(
+        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+    ) as client:
         tools = (await client.list_tools()).tools
 
     names = {tool.name for tool in tools}

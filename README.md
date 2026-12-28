@@ -83,6 +83,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 - **Slash commands** do the same as asking: `/mcp__fartt__analyze_ticker ASML.AS` and `/mcp__fartt__daily_checkin`.
 - **Never delete `assets/journal/`.** It's the record of every call, it can't be rebuilt, and it isn't in git. `assets/stocks/` is only a cache and is safe to delete.
 - **Risk limits and trading costs** are in `assets/risk.toml`. Restart the session after changing them.
+- **The market indices and the volatility threshold** are in `assets/market.toml`. Restart the session after changing them.
 - **After the kill switch trips,** run `get_portfolio` in a session first, then `task reset-kill-switch -- --note "why"` in a shell.
 - **Prices** come from Yahoo Finance through [yfinance](https://github.com/ranaroussi/yfinance): daily, delayed and unofficial.
 
@@ -97,7 +98,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 | `src/fartt/technical/` | Indicators, trend, support and resistance |
 | `src/fartt/trade_plan.py`, `positions.py`, `portfolio.py` | Plans, paper trading and the portfolio |
 | `src/fartt/journal.py`, `scoring.py`, `performance.py` | The journal, its scores and the results |
-| `assets/` | The risk limits, the journal and the price cache |
+| `assets/` | The risk limits, the market indices, the journal and the price cache |
 | `CLAUDE.md` | The detailed technical reference, also read by Claude Code |
 
 `task --list` shows every command, and `task check` runs all the checks the git hooks run.
