@@ -169,6 +169,15 @@ def session_after(exchange: str, day: date, count: int) -> date:
     return exchange_calendar(exchange).session_offset(day, count).date()
 
 
+def session_before(exchange: str, day: date, count: int) -> date:
+    """
+    The `count`-th session of `exchange` before `day` (a session itself),
+    skipping weekends and the exchange's holidays.
+
+    """
+    return exchange_calendar(exchange).session_offset(day, -count).date()
+
+
 def session_on_or_before(exchange: str, day: date) -> date:
     """The last session of `exchange` on or before `day`."""
     calendar = exchange_calendar(exchange)

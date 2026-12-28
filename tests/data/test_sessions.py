@@ -18,6 +18,7 @@ from fartt.data import (
     newest_closed_session,
     normalise_ticker,
     session_after,
+    session_before,
     session_on_or_before,
     sessions_in_range,
 )
@@ -232,3 +233,8 @@ def test_sessions_in_range_includes_both_ends_and_skips_the_weekend() -> None:
 
 def test_sessions_in_range_is_empty_when_it_starts_after_it_ends() -> None:
     assert sessions_in_range("XAMS", date(2026, 11, 3), date(2026, 11, 2)) == []
+
+
+def test_session_before_skips_weekends_and_holidays() -> None:
+    assert session_before("XAMS", date(2026, 10, 29), 126) == date(2026, 5, 6)
+    assert session_before("XNYS", date(2026, 10, 29), 126) == date(2026, 4, 30)
