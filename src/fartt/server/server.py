@@ -100,13 +100,16 @@ from fartt.technical import (
     Atr,
     Macd,
     MovingAverage,
+    RegimeState,
     Rsi,
     Sign,
     TimeframeTrend,
+    Volatility,
     Volume,
     Zone,
     calculate_indicators,
     calculate_levels,
+    calculate_regime,
     calculate_trend,
 )
 from fartt.trade_plan import (
@@ -167,6 +170,9 @@ INSTRUCTIONS = (
     "Indicators, trend and support/resistance zones are evidence, not "
     "signals: weigh them together. get_support_resistance's signs say which "
     "way each points (holding or breaking); they aren't summed into a verdict. "
+    "get_market_regime says whether the US and the European market are "
+    "risk-on, caution or risk-off, from an index's 200-day average and "
+    "volatility: it describes conditions, it doesn't forecast. "
     "Record every call, buy or pass, with record_decision when it's made; "
     "entries can't be changed afterwards. Before a re-analysis of a "
     "ticker, read the earlier calls with get_decisions. "
@@ -368,6 +374,36 @@ class TrendResult(BaseModel):
         )
     )
     warning: str | None = Field(default=None, description="What's stale, if anything.")
+
+
+class MarketRegime(BaseModel):
+    state: RegimeState | None = Field(
+        description=(
+            "risk_off: below a falling SMA 200. risk_on: on or above a rising "
+            "one, without high volatility. caution: anything else. Null when "
+            "it can't be judged."
+        )
+    )
+    ticker: str = Field(description="The index the market is judged by.")
+    name: str | None = Field(description="Null when nothing is cached.")
+    currency: str | None
+    based_on: str | None = Field(description="The last cached session (ISO 8601).")
+    close: float | None = Field(description="That session's close.")
+    sma_200: MovingAverage | None
+    volatility: Volatility | None
+    is_current: bool = Field(
+        description="Whether it rests on the exchange's newest closed session."
+    )
+    warning: str | None = Field(default=None, description="What's stale, if anything.")
+    note: str | None = Field(default=None, description="Why something is null.")
+
+
+class MarketRegimeResult(BaseModel):
+    high_volatility: float = Field(
+        description="The operator's threshold: volatility above it is high."
+    )
+    us: MarketRegime
+    europe: MarketRegime
 
 
 class LevelsResult(BaseModel):
@@ -1092,6 +1128,10 @@ def _unknown_ticker(ticker: str) -> str:
     )
 
 
+class Unserved(ToolError):
+    """A ticker the provider can't serve and the cache can't stand in for."""
+
+
 def _update(
     tool: str, cache: StockCache, ticker: str
 ) -> tuple[str, UpdateResult | None]:
@@ -1112,7 +1152,7 @@ def _update(
     except UnsupportedExchange as error:
         raise ToolError(str(error)) from error
     except UnknownTicker as error:
-        raise ToolError(_unknown_ticker(ticker)) from error
+        raise Unserved(_unknown_ticker(ticker)) from error
     except ProviderUnavailable as error:
         logger.warning(f"{tool} {ticker}: {error}")
         return ticker, None
@@ -1414,7 +1454,7 @@ def portfolio_on_cache(
     return portfolio, any_plans
 
 
-def _no_history_error(listing: Listing, newest: date) -> ToolError:
+def _no_history_error(listing: Listing, newest: date) -> Unserved:
     """
     Why a listed ticker has no closed session, from its first trade date
     against the exchange's newest closed session: only a listing whose
@@ -1423,18 +1463,18 @@ def _no_history_error(listing: Listing, newest: date) -> ToolError:
     """
     ticker = listing.ticker
     if listing.first_trade is None:
-        return ToolError(
+        return Unserved(
             f"The data provider has no closed sessions for {ticker} yet. If it "
             "listed today, try again after its first session closes; otherwise "
             "it has no daily history and can't be analysed."
         )
     if listing.first_trade <= newest:
-        return ToolError(
+        return Unserved(
             f"The data provider lists {ticker} ({listing.name}) but has no "
             "daily price history for it, so it can't be analysed. Retrying "
             "won't help; pick another listing."
         )
-    return ToolError(
+    return Unserved(
         f"The data provider has no closed sessions for {ticker} yet, for "
         "instance because it listed today. Try again after its first session "
         "closes."
@@ -1468,12 +1508,12 @@ def _snapshot(tool: str, cache: StockCache, ticker: str, count: int) -> Snapshot
     except CACHE_ERRORS as error:
         raise _cache_error(tool, ticker, error) from error
     if update is None and (not candles or listing is None):
-        raise ToolError(
+        raise Unserved(
             f"Nothing is cached for {ticker} yet and the data provider is "
             "unreachable. Try again later."
         )
     if not candles or listing is None:
-        raise ToolError(
+        raise Unserved(
             f"The data provider has no closed sessions for {ticker} yet, "
             "for instance because it listed today. Try again after its "
             "first session closes."
@@ -1496,6 +1536,53 @@ def _snapshot(tool: str, cache: StockCache, ticker: str, count: int) -> Snapshot
             f"yet; the last session is {last.isoformat()}. Try again later."
         )
     return Snapshot(listing, candles, update, is_current, warning)
+
+
+def _market_regime(
+    tool: str, cache: StockCache, ticker: str, high_volatility: float
+) -> MarketRegime:
+    """
+    The regime of the market `ticker` is the index of. An index that can't be
+    served is a market with a null state and the reason as its note, so the
+    other market is still returned; a cache that can't be read stays a
+    ToolError.
+
+    """
+    try:
+        listing, candles, _, is_current, warning = _snapshot(
+            tool, cache, ticker, sys.maxsize
+        )
+    except Unserved as error:
+        try:
+            listing = cache.listing(ticker)
+        except CACHE_ERRORS as cause:
+            raise _cache_error(tool, ticker, cause) from cause
+        return MarketRegime(
+            state=None,
+            ticker=ticker,
+            name=listing.name if listing else None,
+            currency=listing.currency if listing else None,
+            based_on=None,
+            close=None,
+            sma_200=None,
+            volatility=None,
+            is_current=False,
+            note=str(error),
+        )
+    regime = calculate_regime(candles, high_volatility)
+    return MarketRegime(
+        state=regime.state,
+        ticker=ticker,
+        name=listing.name,
+        currency=listing.currency,
+        based_on=candles[-1].date.isoformat(),
+        close=regime.close,
+        sma_200=regime.sma_200,
+        volatility=regime.volatility,
+        is_current=is_current,
+        warning=warning,
+        note=regime.note,
+    )
 
 
 def _unreachable(ticker: str) -> ToolError:
@@ -1941,6 +2028,26 @@ def build_server(
             note=trend.note,
             is_current=is_current,
             warning=warning,
+        )
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
+    def get_market_regime() -> MarketRegimeResult:
+        """
+        Return whether the US and the European market are risk_on, caution or
+        risk_off, each judged by the operator's index: its close against its
+        200-day average, that average's slope, and its realised volatility.
+        risk_off describes rough conditions, with wider swings both ways; it
+        isn't a forecast of falling prices. An index that can't be served has
+        a null state and a note saying why.
+        """
+        config = market_config.regime
+        us, europe = (
+            _market_regime("get_market_regime", cache, ticker, config.high_volatility)
+            for ticker in (config.indices.us, config.indices.europe)
+        )
+        logger.info(f"get_market_regime: US {us.state}, Europe {europe.state}")
+        return MarketRegimeResult(
+            high_volatility=config.high_volatility, us=us, europe=europe
         )
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))

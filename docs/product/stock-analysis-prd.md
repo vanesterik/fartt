@@ -95,7 +95,7 @@ An MCP server (`uv run fartt`, started by Claude Code from `.mcp.json`) that own
 
 Fundamentals decide **what**, technicals decide **when**, and risk management decides **how much**. The procedure is published as an MCP prompt, so the agent follows the same order every time:
 
-1. **Market context:** the index above or below its 200-day moving average, volatility, upcoming macro events.
+1. **Market context:** the index above or below its 200-day moving average, volatility, upcoming macro events. Each market is judged by an ETF, `SPY` for the US and `IMEU.AS` for Europe: risk-off when it closes below a falling 200-day average, risk-on when it closes on or above a rising one and its realised volatility (20 daily returns, a year) is at most 25%, and caution otherwise. The indices and the threshold are the operator's, in `assets/market.toml`.
 2. **Sector selection:** each sector's relative strength against the index.
 3. **Screening:** filter the universe on liquidity, market cap, profitability and debt.
 4. **Fundamental analysis:** quality, growth, valuation against peers and own history, value-trap checks, earnings dates.
@@ -122,7 +122,7 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | C | `get_performance()` | Hit rate and excess return against the world index ETF |
 | D | prompt `analyze_ticker` | The eight-step procedure |
 | E | `render_chart(ticker, ...)` | Candles, moving averages, zones, volume, RSI/MACD panels, as an image |
-| F | `get_market_regime()` | Index against its 200-day average, plus volatility |
+| F | `get_market_regime()` | US and Europe: risk-on, caution or risk-off, from an index against its 200-day average and its volatility |
 | F | `get_sector_strength()` | Sectors ranked by relative strength against the index |
 | G | `get_fundamentals(ticker)` | Margins, debt, growth, valuation ratios, with source and age |
 | G | `compare_peers(ticker)` | Valuation against the sector and the stock's own history |
