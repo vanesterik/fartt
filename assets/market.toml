@@ -1,0 +1,14 @@
+# What get_market_regime judges the US and the European market by. The server
+# reads this file when it starts and refuses to start on a value it can't
+# accept; a change takes effect when the server restarts. Changing one is a
+# deliberate commit by the operator. Every value must be present: the code
+# holds no defaults.
+
+[regime]
+high_volatility = 0.25   # realised volatility a year; above it a market isn't risk-on
+
+# The index each market is judged by, as a ticker in Yahoo's format: a US
+# ticker, and one on a European exchange of the universe.
+[regime.indices]
+us = "SPY"               # SPDR S&P 500 ETF
+europe = "IMEU.AS"       # iShares Core MSCI Europe, in EUR on Euronext Amsterdam
