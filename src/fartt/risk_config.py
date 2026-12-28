@@ -9,13 +9,19 @@ dotted path, its value and what's wrong.
 
 """
 
-import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from fartt.config_file import (
+    STRICT,
+    ConfigFileError,
+    read_toml,
+    show,
+    value_problem,
+)
 from fartt.data import SUFFIX_CALENDARS
 
 RISK_FILE = "risk.toml"
@@ -26,8 +32,6 @@ MAX_RATE = 0.05
 
 Rate = Annotated[float, Field(ge=0, lt=MAX_RATE)]
 Amount = Annotated[float, Field(ge=0)]
-
-STRICT = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 # The journal depends on `Limits` and `ExchangeCosts`: a recorded buy stores
 # its trade plan with the limits and the exchange's costs it was checked
@@ -89,14 +93,8 @@ class RiskConfig(BaseModel):
     costs: Costs
 
 
-class RiskConfigError(ValueError):
-    def __init__(self, path: Path, problems: list[str]) -> None:
-        self.path = path
-        self.problems = problems
-        super().__init__(
-            f"The risk config {path} can't be used:\n"
-            + "\n".join(f"  - {problem}" for problem in problems)
-        )
+class RiskConfigError(ConfigFileError):
+    what = "risk config"
 
 
 def load_risk_config(path: Path) -> RiskConfig:
@@ -107,48 +105,18 @@ def load_risk_config(path: Path) -> RiskConfig:
     exactly one table per exchange in the universe.
 
     """
-    try:
-        text = path.read_bytes().decode("utf-8")
-    except FileNotFoundError as error:
-        raise RiskConfigError(
-            path,
-            [
-                (
-                    "it doesn't exist; copy the repository's assets/risk.toml "
-                    "there and adjust it"
-                )
-            ],
-        ) from error
-    except (OSError, UnicodeDecodeError) as error:
-        raise RiskConfigError(path, [f"it can't be read: {error}"]) from error
-    try:
-        raw = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as error:
-        raise RiskConfigError(path, [f"it isn't valid TOML: {error}"]) from error
+    raw = read_toml(path, RISK_FILE, RiskConfigError)
 
     problems: list[str] = []
     parsed: RiskFile | None = None
     try:
         parsed = RiskFile.model_validate(raw)
     except ValidationError as error:
-        problems.extend(_pydantic_problem(e) for e in error.errors())
+        problems.extend(value_problem(e) for e in error.errors())
     problems.extend(_cross_problems(raw))
     if problems or parsed is None:
         raise RiskConfigError(path, problems)
     return RiskConfig(source=path.resolve(), limits=parsed.limits, costs=parsed.costs)
-
-
-def _show(value: object) -> str:
-    return repr(value)
-
-
-def _pydantic_problem(error: Any) -> str:
-    key = ".".join(str(part) for part in error["loc"])
-    if error["type"] == "missing":
-        return f"{key}: missing"
-    if error["type"] == "extra_forbidden":
-        return f"{key} = {_show(error['input'])}: not a known key"
-    return f"{key} = {_show(error['input'])}: {error['msg']}"
 
 
 def _table(value: object) -> dict[str, object]:
@@ -176,8 +144,8 @@ def _cross_problems(raw: Mapping[str, Any]) -> list[str]:
     size = _number(limits, "max_position_size")
     if risk is not None and size is not None and risk > size:
         problems.append(
-            f"limits.max_risk_per_position = {_show(risk)}: above "
-            f"limits.max_position_size ({_show(size)})"
+            f"limits.max_risk_per_position = {show(risk)}: above "
+            f"limits.max_position_size ({show(size)})"
         )
 
     exchanges = _table(raw.get("costs")).get("exchanges")
@@ -190,8 +158,8 @@ def _cross_problems(raw: Mapping[str, Any]) -> list[str]:
         high = _number(table, "commission_max")
         if low is not None and high is not None and high <= low:
             problems.append(
-                f"costs.exchanges.{code}.commission_max = {_show(high)}: "
-                f"not above commission_min ({_show(low)})"
+                f"costs.exchanges.{code}.commission_max = {show(high)}: "
+                f"not above commission_min ({show(low)})"
             )
     for code in universe:
         if code not in tables:
