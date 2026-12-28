@@ -25,12 +25,17 @@ from fartt.journal import (
     Score,
     Signal,
 )
+from fartt.market_config import MARKET_FILE, load_market_config
 from fartt.risk_config import RISK_FILE, load_risk_config
 from fartt.trade_plan import LegCosts, TradePlan, calculate_plan
 
 # The checked-in risk config, which every server under test is built on.
 RISK_CONFIG = load_risk_config(
     Path(__file__).resolve().parents[1] / "assets" / RISK_FILE
+)
+# The checked-in market config, likewise.
+MARKET_CONFIG = load_market_config(
+    Path(__file__).resolve().parents[1] / "assets" / MARKET_FILE
 )
 
 
