@@ -2,7 +2,8 @@
 What the operator's config files share: reading a TOML file from the assets
 folder and wording what's wrong with it.
 
-Each file has its own module with its own models (`risk_config.py`). The
+Each file has its own module with its own models (`risk_config.py`,
+`market_config.py`). The
 code holds no defaults: a file the server can't read or a value it can't
 accept raises that module's `ConfigFileError`, listing every problem, each
 with its key as a dotted path, its value and what's wrong.
@@ -72,4 +73,6 @@ def value_problem(error: Any) -> str:
         return f"{key}: missing"
     if error["type"] == "extra_forbidden":
         return f"{key} = {show(error['input'])}: not a known key"
-    return f"{key} = {show(error['input'])}: {error['msg']}"
+    # Pydantic puts "Value error, " before a validator's own message.
+    message = error["msg"].removeprefix("Value error, ")
+    return f"{key} = {show(error['input'])}: {message}"
