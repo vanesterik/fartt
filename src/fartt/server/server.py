@@ -129,13 +129,13 @@ MAX_CANDLES = 200
 # A worst-case journal entry in get_decisions' list (2,000 characters of
 # reasoning, every signal with a 200-character note, its score, a buy's plan
 # in summary and its closed paper position, fill and exit, #144) is about
-# 5,900 characters of JSON, so ten are about 58,700, under
-# MAX_DECISIONS_CHARS. That bound, 60,000 characters (#143 v3), is about
-# 20,000 tokens at one token per three characters, the pessimistic rate for
+# 6,100 characters of JSON, so ten are about 61,200, under
+# MAX_DECISIONS_CHARS. That bound, 65,000 characters (#165), is about 21,700
+# tokens at one token per three characters, the pessimistic rate for
 # numbers: under the limit above. Narrowing by ticker or status reaches
 # older calls; get_decisions(id=...) returns one call with its full plan.
 MAX_DECISIONS = 10
-MAX_DECISIONS_CHARS = 60_000
+MAX_DECISIONS_CHARS = 65_000
 # A scored call or plan is about 200 characters and one not scored about
 # 150, so 50 of each stay well under the limit. Every score is stored either
 # way.

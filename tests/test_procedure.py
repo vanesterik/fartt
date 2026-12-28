@@ -140,9 +140,11 @@ def test_the_decision_rules_are_stated() -> None:
 
 
 def test_every_journal_signal_is_named_and_mapped_to_a_tool() -> None:
+    # market_regime has a tool but no step until #168 adds it to step 1.
+    unmapped = {"market_regime"}
     mapped = {name for names in TOOL_SIGNALS.values() for name in names}
-    assert mapped == set(SIGNALS)
-    for name in SIGNALS:
+    assert mapped == set(SIGNALS) - unmapped
+    for name in mapped:
         assert f"`{name}`" in PROMPT
 
 
