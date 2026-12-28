@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from fartt.data import SECTORS
 from fartt.market_config import MARKET_FILE, MarketConfigError, load_market_config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +38,40 @@ def test_the_checked_in_file_holds_the_specs_values() -> None:
     assert config.regime.high_volatility == 0.25
     assert config.regime.indices.us == "SPY"
     assert config.regime.indices.europe == "IMEU.AS"
+
+
+def test_the_checked_in_file_holds_the_specs_funds() -> None:
+    # @AC7
+    sectors = load_market_config(CHECKED_IN).sectors
+
+    assert sectors.us.by_sector() == {
+        "technology": "XLK",
+        "financials": "XLF",
+        "health_care": "XLV",
+        "consumer_discretionary": "XLY",
+        "consumer_staples": "XLP",
+        "energy": "XLE",
+        "industrials": "XLI",
+        "materials": "XLB",
+        "utilities": "XLU",
+        "real_estate": "XLRE",
+        "communication_services": "XLC",
+    }
+    assert sectors.europe.by_sector() == {
+        "technology": "STK.PA",
+        "financials": "STZ.PA",
+        "health_care": "STW.PA",
+        "consumer_discretionary": "STR.PA",
+        "consumer_staples": "STS.PA",
+        "energy": "STN.PA",
+        "industrials": "STQ.PA",
+        "materials": "STP.PA",
+        "utilities": "STU.PA",
+        "real_estate": "IPRP.AS",
+        "communication_services": "STT.PA",
+    }
+    assert list(sectors.us.by_sector()) == list(SECTORS)
+    assert list(sectors.europe.by_sector()) == list(SECTORS)
 
 
 def test_the_checked_in_file_is_tracked() -> None:
@@ -113,6 +148,32 @@ def test_invalid_toml(tmp_path: Path) -> None:
             ["regime.indices.europe = 'VOD.L':", "outside the universe"],
         ),
         (US, 'us = "^GSPC"', ["regime.indices.us = '^GSPC':", "isn't a ticker"]),
+        ('energy = "XLE"', "", ["sectors.us.energy: missing"]),
+        (
+            "[sectors.us]",
+            '[sectors.us]\ntech = "XLK"',
+            ["sectors.us.tech = 'XLK': not a known key"],
+        ),
+        (
+            'energy = "XLE"',
+            'energy = "STN.PA"',
+            ["sectors.us.energy = 'STN.PA': not a US ticker"],
+        ),
+        (
+            'energy = "STN.PA"',
+            'energy = "XLE"',
+            ["sectors.europe.energy = 'XLE': a US ticker"],
+        ),
+        (
+            'energy = "STN.PA"',
+            'energy = "EURUSD=X"',
+            ["sectors.europe.energy = 'EURUSD=X': an exchange rate"],
+        ),
+        (
+            'energy = "XLE"',
+            'energy = " xlk "',
+            ["sectors.us.energy = ' xlk ': already the fund for technology"],
+        ),
     ],
 )
 def test_a_value_it_cant_accept_names_key_value_and_problem(
@@ -141,3 +202,26 @@ def test_every_problem_is_listed(tmp_path: Path) -> None:
     assert "regime.high_volatility = 25" in lines[1]
     assert "regime.indices.us = 'IMEU.AS'" in lines[2]
     assert "regime.indices.europe = 'SPY'" in lines[3]
+
+
+def test_a_missing_sector_table(tmp_path: Path) -> None:
+    # @AC7
+    text = CHECKED_IN.read_text()
+    path = tmp_path / MARKET_FILE
+    path.write_text(text[: text.index("[sectors.europe]")])
+
+    assert "sectors.europe: missing" in problems(path)
+
+
+def test_a_bad_fund_and_a_double_one_are_both_listed(tmp_path: Path) -> None:
+    # @AC7
+    path = changed(
+        tmp_path,
+        ('energy = "XLE"', 'energy = "STN.PA"'),
+        ('utilities = "XLU"', 'utilities = "XLK"'),
+    )
+
+    message = problems(path)
+
+    assert "sectors.us.energy = 'STN.PA': not a US ticker" in message
+    assert "sectors.us.utilities = 'XLK': already the fund for technology" in message
