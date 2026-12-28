@@ -244,6 +244,7 @@ async def test_the_config_decides_indices_and_threshold(tmp_path: Path) -> None:
         regime=RegimeConfig(
             high_volatility=0.4, indices=Indices(us="AAPL", europe="ASML.AS")
         ),
+        sectors=MARKET_CONFIG.sectors,
     )
 
     content = await regime(cache_for(fake, tmp_path), config)

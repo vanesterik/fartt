@@ -12,3 +12,31 @@ high_volatility = 0.25   # realised volatility a year; above it a market isn't r
 [regime.indices]
 us = "SPY"               # SPDR S&P 500 ETF
 europe = "IMEU.AS"       # iShares Core MSCI Europe, in EUR on Euronext Amsterdam
+
+# get_sector_strength ranks each market's sectors by these funds, against the
+# index above; every sector needs one, in the index's currency.
+[sectors.us]
+technology = "XLK"
+financials = "XLF"
+health_care = "XLV"
+consumer_discretionary = "XLY"
+consumer_staples = "XLP"
+energy = "XLE"
+industrials = "XLI"
+materials = "XLB"
+utilities = "XLU"
+real_estate = "XLRE"
+communication_services = "XLC"
+
+[sectors.europe]
+technology = "STK.PA"
+financials = "STZ.PA"
+health_care = "STW.PA"
+consumer_discretionary = "STR.PA"
+consumer_staples = "STS.PA"
+energy = "STN.PA"
+industrials = "STQ.PA"
+materials = "STP.PA"
+utilities = "STU.PA"
+real_estate = "IPRP.AS"
+communication_services = "STT.PA"
