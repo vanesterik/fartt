@@ -1274,6 +1274,18 @@ def journal_path(cache: StockCache) -> Path:
 
 
 @pytest.mark.anyio
+async def test_record_decision_takes_the_market_regime(tmp_path: Path) -> None:
+    # @AC8
+    cache = cache_for(provider(sessions("XAMS", 3)), tmp_path)
+    signal = {"name": "market_regime", "stance": "against", "note": "US risk_off"}
+
+    result = await record(cache, signals=[signal])
+
+    assert not result.is_error, result.content
+    assert result.structured_content["signals"] == [signal]
+
+
+@pytest.mark.anyio
 async def test_record_decision_returns_the_stored_entry(tmp_path: Path) -> None:
     cache = cache_for(provider(sessions("XAMS", 3)), tmp_path)
 
@@ -1976,6 +1988,7 @@ async def test_ten_of_the_largest_calls_fit_within_max_decisions_chars(
         for entry in result.structured_content["decisions"]
     )
     assert len(result.structured_content["decisions"]) == 10
+    assert server_module.MAX_DECISIONS_CHARS == 65_000
     assert (
         len(json.dumps(result.structured_content)) < server_module.MAX_DECISIONS_CHARS
     )

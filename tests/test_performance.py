@@ -242,7 +242,9 @@ def test_every_signal_is_listed_in_order() -> None:
     signals = calculate_performance(journal.decisions, journal.scores).signals
 
     assert [s.signal for s in signals] == list(SIGNALS)
-    assert len(signals) == 8
+    assert len(signals) == 9
+    assert signals[-1].signal == "market_regime"
+    assert signals[-1].used.calls == 0
     by_name = {s.signal: s for s in signals}
     assert by_name["trend"].used.calls == 1  # decision_draft uses trend and rsi
     assert by_name["rsi"].used.calls == 1

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from fartt.journal import Journal
+from fartt.journal import Journal, Signal
 from fartt.trade_plan import calculate_plan
 from tests.fakes import (
     RISK_CONFIG,
@@ -517,3 +517,23 @@ def test_a_second_plan_score_line_is_a_damaged_line(tmp_path: Path) -> None:
 
 def test_without_a_journal_there_are_no_plan_scores(tmp_path: Path) -> None:
     assert Journal(tmp_path / "none").plan_scores() == {}
+
+
+def test_a_journal_from_before_market_regime_reads_unchanged(tmp_path: Path) -> None:
+    # @AC8
+    signals = [
+        Signal(name="trend", stance="for"),
+        Signal(name="support_resistance", stance="for"),
+        Signal(name="moving_averages", stance="for"),
+        Signal(name="rsi", stance="against"),
+        Signal(name="macd", stance="for"),
+        Signal(name="volume", stance="against"),
+        Signal(name="atr", stance="for"),
+        Signal(name="spread", stance="against"),
+    ]
+    stored = Journal(tmp_path).append(decision_draft(signals=signals))
+    journal = Journal(tmp_path)
+    before = journal.path.read_bytes()
+
+    assert journal.decisions() == [stored]
+    assert journal.path.read_bytes() == before
