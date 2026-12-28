@@ -176,6 +176,19 @@ class StockCache:
             first_trade=date.fromisoformat(first_trade) if first_trade else None,
         )
 
+    def refresh_listing(self, ticker: str) -> Listing:
+        """
+        Ask the provider for the ticker's listing again and cache the answer,
+        leaving the candles and events as they are. Provider errors
+        propagate, and leave the cached listing as it was.
+
+        """
+        ticker = normalise_ticker(ticker)
+        listing = self.provider.listing(ticker)
+        with self._lock(ticker, fcntl.LOCK_EX) as directory:
+            _write_listing(directory, listing)
+        return listing
+
     def _rebuild(self, ticker: str, reason: str) -> UpdateResult:
         listing = self.provider.listing(ticker)
         history = self.provider.history(ticker, None)
@@ -218,11 +231,7 @@ class StockCache:
         # amendment and rebuilds again.
         directory = self.directory(ticker)
         _replace(directory / "events.csv", EVENT_COLUMNS, _event_rows(history))
-        temporary = directory / "listing.json.tmp"
-        first_trade = listing.first_trade.isoformat() if listing.first_trade else None
-        fields = listing._asdict() | {"first_trade": first_trade}
-        temporary.write_text(json.dumps(fields), encoding="utf-8")
-        os.replace(temporary, directory / "listing.json")
+        _write_listing(directory, listing)
         _replace(
             directory / "candles.csv", CANDLE_COLUMNS, map(_candle_row, history.candles)
         )
@@ -248,6 +257,14 @@ def _rebuild_reason(last: Candle, history: History) -> str | None:
     ):
         return "last candle amended"
     return None
+
+
+def _write_listing(directory: Path, listing: Listing) -> None:
+    temporary = directory / "listing.json.tmp"
+    first_trade = listing.first_trade.isoformat() if listing.first_trade else None
+    fields = listing._asdict() | {"first_trade": first_trade}
+    temporary.write_text(json.dumps(fields), encoding="utf-8")
+    os.replace(temporary, directory / "listing.json")
 
 
 def _heal_tail(path: Path) -> None:

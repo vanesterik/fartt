@@ -1,5 +1,21 @@
 from datetime import date, datetime
-from typing import NamedTuple
+from typing import Literal, NamedTuple, get_args
+
+# The eleven sectors, the same ones for every market.
+Sector = Literal[
+    "technology",
+    "financials",
+    "health_care",
+    "consumer_discretionary",
+    "consumer_staples",
+    "energy",
+    "industrials",
+    "materials",
+    "utilities",
+    "real_estate",
+    "communication_services",
+]
+SECTORS: tuple[Sector, ...] = get_args(Sector)
 
 
 class Candle(NamedTuple):
@@ -44,6 +60,7 @@ class Listing(NamedTuple):
     # The first session it traded, in the exchange's calendar; None when the
     # provider doesn't say.
     first_trade: date | None = None
+    sector: Sector | None = None  # None when the provider gives none
 
 
 class Quote(NamedTuple):

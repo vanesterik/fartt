@@ -109,6 +109,62 @@ def test_a_listing_cached_without_a_first_trade_date_still_reads(
     assert listing is not None and listing.first_trade is None
 
 
+def test_the_sector_is_cached_with_the_listing(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    listing = AAPL._replace(sector="technology", first_trade=date(1980, 12, 12))
+    provider.listings["AAPL"] = listing
+
+    cache.update("AAPL")
+
+    assert cache.listing("AAPL") == listing
+
+
+def test_refresh_listing_stores_the_answer_and_leaves_the_candles(
+    cache: StockCache, provider: FakeProvider, tmp_path: Path
+) -> None:
+    # @AC3
+    cache.update("AAPL")
+    directory = tmp_path / "stocks" / "AAPL"
+    (directory / "listing.json").write_text(
+        json.dumps(
+            {
+                "ticker": "AAPL",
+                "name": "Apple Inc.",
+                "currency": "USD",
+                "exchange": "XNYS",
+            }
+        )
+    )
+    provider.listings["AAPL"] = AAPL._replace(sector="technology")
+    candles = (directory / "candles.csv").read_bytes()
+    events = (directory / "events.csv").read_bytes()
+    calls = list(provider.history_calls)
+
+    before = cache.listing("AAPL")
+    assert before is not None and before.sector is None
+    assert cache.refresh_listing("aapl") == provider.listings["AAPL"]
+
+    assert cache.listing("AAPL") == provider.listings["AAPL"]
+    assert (directory / "candles.csv").read_bytes() == candles
+    assert (directory / "events.csv").read_bytes() == events
+    assert provider.history_calls == calls
+
+
+def test_a_failed_refresh_leaves_the_cached_listing(
+    cache: StockCache, provider: FakeProvider, tmp_path: Path
+) -> None:
+    cache.update("AAPL")
+    path = tmp_path / "stocks" / "AAPL" / "listing.json"
+    content = path.read_bytes()
+    provider.reachable = False
+
+    with pytest.raises(ProviderUnavailable):
+        cache.refresh_listing("AAPL")
+
+    assert path.read_bytes() == content
+
+
 def test_first_update_never_writes_the_forming_session(cache: StockCache) -> None:
     cache.update("AAPL")
 
