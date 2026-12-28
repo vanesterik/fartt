@@ -12,6 +12,15 @@ from fartt.technical.indicators import (
     moving_average,
 )
 from fartt.technical.levels import Levels, Sign, Zone, calculate_levels
+from fartt.technical.regime import (
+    SESSIONS_PER_YEAR,
+    SMA_PERIOD,
+    VOLATILITY_RETURNS,
+    Regime,
+    RegimeState,
+    Volatility,
+    calculate_regime,
+)
 from fartt.technical.trend import (
     Basis,
     TimeframeTrend,
@@ -24,7 +33,10 @@ from fartt.technical.trend import (
 
 __all__ = [
     "DECIMALS",
+    "SESSIONS_PER_YEAR",
     "SLOPE_SESSIONS",
+    "SMA_PERIOD",
+    "VOLATILITY_RETURNS",
     "Atr",
     "Basis",
     "Cross",
@@ -32,16 +44,20 @@ __all__ = [
     "Levels",
     "Macd",
     "MovingAverage",
+    "Regime",
+    "RegimeState",
     "Rsi",
     "Sign",
     "TimeframeTrend",
     "Trend",
     "TrendCross",
     "TrendDirection",
+    "Volatility",
     "Volume",
     "Zone",
     "calculate_indicators",
     "calculate_levels",
+    "calculate_regime",
     "calculate_trend",
     "moving_average",
     "weekly_candles",
