@@ -333,6 +333,7 @@ async def test_the_tools_are_listed(tmp_path: Path) -> None:
         "get_portfolio",
         "get_quote",
         "get_risk_config",
+        "get_sector_strength",
         "get_support_resistance",
         "get_trend",
         "plan_trade",

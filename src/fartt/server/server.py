@@ -22,6 +22,7 @@ from fartt.data import (
     Dividend,
     Listing,
     ProviderUnavailable,
+    Sector,
     Split,
     UnknownTicker,
     UnsupportedExchange,
@@ -50,7 +51,12 @@ from fartt.journal import (
     Score,
     Signal,
 )
-from fartt.market_config import MARKET_FILE, MarketConfig, load_market_config
+from fartt.market_config import (
+    MARKET_FILE,
+    US_CALENDAR,
+    MarketConfig,
+    load_market_config,
+)
 from fartt.performance import (
     MAX_TICKERS,
     MIN_CALLS,
@@ -94,6 +100,16 @@ from fartt.risk_config import (
     load_risk_config,
 )
 from fartt.scoring import RATE_DECIMALS, Unscorable, score_call, score_plan
+from fartt.sector_strength import (
+    IndexReturn,
+    NoIndexReturn,
+    Period,
+    PeriodName,
+    SectorRow,
+    Series,
+    StockStrength,
+    calculate_sector_strength,
+)
 from fartt.stock_cache import NoHistory, StockCache, UpdateResult
 from fartt.technical import (
     DECIMALS,
@@ -173,6 +189,9 @@ INSTRUCTIONS = (
     "get_market_regime says whether the US and the European market are "
     "risk-on, caution or risk-off, from an index's 200-day average and "
     "volatility: it describes conditions, it doesn't forecast. "
+    "get_sector_strength ranks the sectors of a stock's market by their "
+    "return against its index and puts the stock beside its sector: it's "
+    "context, the rank doesn't forecast returns. "
     "Record every call, buy or pass, with record_decision when it's made; "
     "entries can't be changed afterwards. Before a re-analysis of a "
     "ticker, read the earlier calls with get_decisions. "
@@ -404,6 +423,34 @@ class MarketRegimeResult(BaseModel):
     )
     us: MarketRegime
     europe: MarketRegime
+
+
+class SectorStrengthResult(BaseModel):
+    ticker: str = Field(description="The ticker, in Yahoo's format.")
+    name: str = Field(description="The stock's name.")
+    market: Literal["us", "europe"] = Field(
+        description="The stock's market, by where it's listed."
+    )
+    index: IndexReturn = Field(
+        description="The market's index, which the sectors are measured against."
+    )
+    periods: dict[PeriodName, Period] = Field(
+        description="The sessions each period's returns run between."
+    )
+    stock: StockStrength = Field(description="The stock beside its sector.")
+    sectors: list[SectorRow] = Field(
+        description="All eleven sectors, by rank, then the unranked."
+    )
+    is_current: bool = Field(
+        description=(
+            "Whether the figures end on the newest closed session of the index's "
+            "exchange; see warning."
+        )
+    )
+    warning: str | None = Field(default=None, description="What's stale, if anything.")
+    note: str | None = Field(
+        default=None, description="Why something about the stock is null."
+    )
 
 
 class LevelsResult(BaseModel):
@@ -1189,13 +1236,14 @@ def _update_all(
 
 
 class _CachedReader:
-    """Each ticker's cached candles and events, read once per run."""
+    """Each ticker's cached candles, events and listing, read once per run."""
 
     def __init__(self, tool: str, cache: StockCache) -> None:
         self.tool = tool
         self.cache = cache
         self.read: dict[str, list[Candle]] = {}
         self.events: dict[str, tuple[list[Dividend], list[Split]]] = {}
+        self.listings: dict[str, Listing | None] = {}
 
     def candles(self, ticker: str) -> list[Candle]:
         if ticker not in self.read:
@@ -1204,6 +1252,14 @@ class _CachedReader:
             except CACHE_ERRORS as error:
                 raise _cache_error(self.tool, ticker, error) from error
         return self.read[ticker]
+
+    def listing(self, ticker: str) -> Listing | None:
+        if ticker not in self.listings:
+            try:
+                self.listings[ticker] = self.cache.listing(ticker)
+            except CACHE_ERRORS as error:
+                raise _cache_error(self.tool, ticker, error) from error
+        return self.listings[ticker]
 
     def dividends(self, ticker: str) -> list[Dividend]:
         return self._events(ticker)[0]
@@ -1582,6 +1638,160 @@ def _market_regime(
         is_current=is_current,
         warning=warning,
         note=regime.note,
+    )
+
+
+def _sector(
+    tool: str, cache: StockCache, listing: Listing
+) -> tuple[Sector | None, str | None]:
+    """
+    The stock's sector, and why there's none. A listing cached without one is
+    fetched again, and the answer kept.
+
+    """
+    if listing.sector is not None:
+        return listing.sector, None
+    ticker = listing.ticker
+    try:
+        sector = cache.refresh_listing(ticker).sector
+    except ProviderUnavailable as error:
+        logger.warning(f"{tool} {ticker}: {error}")
+        return None, f"Yahoo couldn't be asked for {ticker}'s sector. Try again later."
+    except UnknownTicker:
+        return None, f"Yahoo no longer lists {ticker}, so its sector is unknown."
+    except CACHE_ERRORS as error:
+        raise _cache_error(tool, ticker, error) from error
+    if sector is None:
+        return None, f"Yahoo gives no sector for {ticker}, so it has no sector rank."
+    return sector, None
+
+
+def _series(reader: _CachedReader, ticker: str) -> Series | None:
+    """The ticker's cached data, or None when nothing is cached."""
+    listing = reader.listing(ticker)
+    candles = reader.candles(ticker)
+    if listing is None or not candles:
+        return None
+    return Series(
+        ticker,
+        listing.name,
+        listing.currency,
+        listing.exchange,
+        candles,
+        reader.dividends(ticker),
+    )
+
+
+def _nothing_cached(ticker: str) -> str:
+    return f"Nothing is cached for {ticker} yet and the data provider is unreachable."
+
+
+def _no_index(market: str, ticker: str, source: Path, reason: str) -> ToolError:
+    return ToolError(
+        f"The {market} market's index, {ticker} (set in {source}), can't be used: "
+        f"{reason.rstrip('.')}. There's nothing to measure the sectors against."
+    )
+
+
+def _window_warning(
+    end: str, newest: date, held_back_by: list[str], unreachable: AbstractSet[str]
+) -> str | None:
+    """Which tickers end the figures before the newest closed session, and why."""
+    if not held_back_by:
+        return None
+    opening = (
+        f"The figures end on {end}, not on {newest.isoformat()}, the newest "
+        "closed session."
+    )
+    sentences = [opening]
+    unreached = [t for t in held_back_by if t in unreachable]
+    if unreached:
+        sentences.append(
+            f"The data provider is unreachable for {', '.join(unreached)}."
+        )
+    unpublished = [t for t in held_back_by if t not in unreachable]
+    if unpublished:
+        sentences.append(
+            "The provider hasn't published a newer session for "
+            f"{', '.join(unpublished)}."
+        )
+    sentences.append("Try again later.")
+    return " ".join(sentences)
+
+
+def _sector_strength(
+    cache: StockCache, market_config: MarketConfig, ticker: str
+) -> SectorStrengthResult:
+    """get_sector_strength's work; see the tool."""
+    tool = "get_sector_strength"
+    _refuse_exchange_rate(ticker, f"{tool} works")
+    snapshot = _snapshot(tool, cache, ticker, sys.maxsize)
+    stock = snapshot.listing
+    market: Literal["us", "europe"] = (
+        "us" if stock.exchange == US_CALENDAR else "europe"
+    )
+    indices = market_config.regime.indices
+    index_ticker = indices.us if market == "us" else indices.europe
+    table = market_config.sectors.us if market == "us" else market_config.sectors.europe
+    fund_tickers = table.by_sector()
+    sector, sector_note = _sector(tool, cache, stock)
+
+    # The index goes first: its currency decides whether a rate is needed.
+    reader = _CachedReader(tool, cache)
+    unreachable, unlisted = _update_all(tool, cache, [index_ticker])
+    index = None if index_ticker in unlisted else _series(reader, index_ticker)
+    if index is None:
+        reason = unlisted.get(index_ticker, _nothing_cached(index_ticker))
+        raise _no_index(market, index_ticker, market_config.source, reason)
+    pair = None
+    if index.currency == "EUR" and stock.currency != index.currency:
+        pair = fx_pair(stock.currency)
+    others = [*fund_tickers.values(), *([pair] if pair else [])]
+    more_unreachable, more_unlisted = _update_all(tool, cache, others)
+    unreachable |= more_unreachable
+    unlisted |= more_unlisted
+    if snapshot.update is None:
+        unreachable.add(stock.ticker)
+
+    funds: dict[Sector, tuple[str, Series | str]] = {}
+    for name, fund in fund_tickers.items():
+        data = None if fund in unlisted else _series(reader, fund)
+        funds[name] = (fund, data or unlisted.get(fund, _nothing_cached(fund)))
+    newest = cache.newest_closed_session(index_ticker)
+    try:
+        result = calculate_sector_strength(
+            index,
+            funds,
+            Series(
+                stock.ticker,
+                stock.name,
+                stock.currency,
+                stock.exchange,
+                snapshot.candles,
+                reader.dividends(stock.ticker),
+            ),
+            sector,
+            reader.candles(pair) if pair else None,
+            newest,
+        )
+    except NoIndexReturn as error:
+        raise _no_index(
+            market, index_ticker, market_config.source, str(error)
+        ) from error
+    logger.info(f"{tool} {stock.ticker}: {market}, current={result.is_current}")
+    return SectorStrengthResult(
+        ticker=stock.ticker,
+        name=stock.name,
+        market=market,
+        index=result.index,
+        periods=result.periods,
+        stock=result.stock,
+        sectors=result.sectors,
+        is_current=result.is_current,
+        warning=_window_warning(
+            result.periods["6m"].end, newest, result.held_back_by, unreachable
+        ),
+        note=" ".join(n for n in (sector_note, result.note) if n) or None,
     )
 
 
@@ -2049,6 +2259,22 @@ def build_server(
         return MarketRegimeResult(
             high_volatility=config.high_volatility, us=us, europe=europe
         )
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
+    def get_sector_strength(
+        ticker: Annotated[
+            str,
+            Field(description="One ticker in Yahoo's format: AAPL, ASML.AS."),
+        ],
+    ) -> SectorStrengthResult:
+        """
+        Return how the eleven sectors of a stock's market did against the
+        market's index over 6 and 3 months, ranked by 6 months, with the stock's
+        own strength beside its sector's. Use it to see whether a move in the
+        stock is a move of its whole sector. It's context: a sector's rank
+        doesn't forecast returns, so it counts neither for nor against a buy.
+        """
+        return _sector_strength(cache, market_config, ticker)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def get_support_resistance(
