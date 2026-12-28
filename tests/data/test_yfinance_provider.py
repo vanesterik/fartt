@@ -398,3 +398,43 @@ def test_tickers_are_normalised_before_the_request() -> None:
     provider.listing(" asml.as ")
 
     assert requested == ["ASML.AS"]
+
+
+@pytest.mark.parametrize(
+    ("key", "sector"),
+    [
+        ("technology", "technology"),
+        ("financial-services", "financials"),
+        ("healthcare", "health_care"),
+        ("consumer-cyclical", "consumer_discretionary"),
+        ("consumer-defensive", "consumer_staples"),
+        ("energy", "energy"),
+        ("industrials", "industrials"),
+        ("basic-materials", "materials"),
+        ("utilities", "utilities"),
+        ("real-estate", "real_estate"),
+        ("communication-services", "communication_services"),
+    ],
+)
+def test_listing_maps_yahoos_sector(key: str, sector: str) -> None:
+    info = {
+        "currency": "EUR",
+        "quoteType": "EQUITY",
+        "longName": "ASML Holding N.V.",
+        "sectorKey": key,
+    }
+    provider, _ = provider_for(FakeTicker(info=info))
+
+    assert provider.listing("ASML.AS").sector == sector
+
+
+@pytest.mark.parametrize(
+    "value", ["missing", None, "", "conglomerates", 3, ["technology"]]
+)
+def test_listing_without_a_known_sector_has_none(value: object) -> None:
+    info: dict[str, Any] = {"currency": "USD", "quoteType": "EQUITY"}
+    if value != "missing":
+        info["sectorKey"] = value
+    provider, _ = provider_for(FakeTicker(info=info))
+
+    assert provider.listing("AAPL").sector is None

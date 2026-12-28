@@ -23,13 +23,23 @@ from fartt.data.sessions import (
     session_on_or_before,
     sessions_in_range,
 )
-from fartt.data.types import Candle, Dividend, History, Listing, Quote, Split
+from fartt.data.types import (
+    SECTORS,
+    Candle,
+    Dividend,
+    History,
+    Listing,
+    Quote,
+    Sector,
+    Split,
+)
 from fartt.data.yfinance_provider import YFinanceProvider
 
 __all__ = [
     "CLOSE_MARGIN",
     "FX_CALENDAR",
     "FX_SUFFIX",
+    "SECTORS",
     "SUFFIX_CALENDARS",
     "Candle",
     "DataProvider",
@@ -39,6 +49,7 @@ __all__ = [
     "MarketStatus",
     "ProviderUnavailable",
     "Quote",
+    "Sector",
     "Split",
     "UnknownTicker",
     "UnsupportedExchange",

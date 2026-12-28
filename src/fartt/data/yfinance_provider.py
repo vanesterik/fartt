@@ -15,9 +15,31 @@ from fartt.data.sessions import (
     newest_closed_session,
     normalise_ticker,
 )
-from fartt.data.types import Candle, Dividend, History, Listing, Quote, Split
+from fartt.data.types import (
+    Candle,
+    Dividend,
+    History,
+    Listing,
+    Quote,
+    Sector,
+    Split,
+)
 
 _PRICES = ("Open", "High", "Low", "Close")
+# Yahoo's `sectorKey` for each sector.
+_SECTORS: dict[str, Sector] = {
+    "technology": "technology",
+    "financial-services": "financials",
+    "healthcare": "health_care",
+    "consumer-cyclical": "consumer_discretionary",
+    "consumer-defensive": "consumer_staples",
+    "energy": "energy",
+    "industrials": "industrials",
+    "basic-materials": "materials",
+    "utilities": "utilities",
+    "real-estate": "real_estate",
+    "communication-services": "communication_services",
+}
 
 
 class YahooTicker(Protocol):
@@ -73,6 +95,7 @@ class YFinanceProvider:
             str(info["currency"]),
             exchange,
             _first_trade(info, exchange),
+            _sector(info),
         )
 
     def history(self, ticker: str, start: date | None) -> History:
@@ -163,6 +186,11 @@ def _first_trade(info: dict[str, Any], exchange: str) -> date | None:
         return exchange_date(exchange, datetime.fromtimestamp(value / 1000, UTC))
     except OverflowError, OSError, ValueError:
         return None
+
+
+def _sector(info: dict[str, Any]) -> Sector | None:
+    value = info.get("sectorKey")
+    return _SECTORS.get(value) if isinstance(value, str) else None
 
 
 def _positive(value: object) -> float | None:
