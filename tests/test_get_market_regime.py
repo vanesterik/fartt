@@ -150,6 +150,45 @@ async def test_a_short_history_has_no_state(tmp_path: Path) -> None:
     assert "205 sessions" in europe["note"]
     assert "30 are cached" in europe["note"]
     assert content["us"]["state"] == "risk_on"
+    assert (europe["since"], europe["previous_state"]) == (None, None)
+
+
+@pytest.mark.anyio
+async def test_each_market_says_since_when_and_what_it_was(tmp_path: Path) -> None:
+    # @AC6
+    fake = provider()
+    fake.histories["SPY"] = closing("XNYS", [*RISING[:-1], 108.0])
+
+    content = await regime(cache_for(fake, tmp_path))
+
+    us, europe = content["us"], content["europe"]
+    assert (us["state"], us["since"], us["previous_state"]) == (
+        "caution",
+        "2026-10-29",
+        "risk_on",
+    )
+    assert us["since"] == us["based_on"]
+    assert europe["since"] == sessions("XAMS", 300)[204].isoformat()
+    assert europe["previous_state"] is None
+
+
+@pytest.mark.anyio
+async def test_a_stale_index_dates_its_state_up_to_its_last_session(
+    tmp_path: Path,
+) -> None:
+    # @AC6
+    fake = provider(now=AFTER_CLOSE_27)
+    fake.histories["SPY"] = closing("XNYS", [*RISING[:-3], 108.0, 108.0, 108.0])
+    cache = cache_for(fake, tmp_path)
+    await regime(cache)
+    fake.now = AFTER_CLOSE
+    fake.unreachable = {"SPY"}
+
+    us = (await regime(cache))["us"]
+
+    assert us["is_current"] is False
+    assert (us["since"], us["based_on"]) == ("2026-10-27", "2026-10-27")
+    assert us["previous_state"] == "risk_on"
 
 
 def not_listed(fake: FakeProvider) -> None:

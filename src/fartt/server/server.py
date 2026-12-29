@@ -196,6 +196,8 @@ INSTRUCTIONS = (
     "get_market_regime says whether the US and the European market are "
     "risk-on, caution or risk-off, from an index's 200-day average and "
     "volatility: it describes conditions, it doesn't forecast. "
+    "Its since is the session the current state began, previous_state the "
+    "state before it. "
     "get_sector_strength ranks the sectors of a stock's market by their "
     "return against its index and puts the stock beside its sector: it's "
     "context, the rank doesn't forecast returns. "
@@ -1634,6 +1636,8 @@ def _market_regime(
     regime = calculate_regime(candles, high_volatility)
     return MarketRegime(
         state=regime.state,
+        since=regime.since,
+        previous_state=regime.previous_state,
         ticker=ticker,
         name=listing.name,
         currency=listing.currency,
@@ -2267,8 +2271,9 @@ def build_server(
         risk_off, each judged by the operator's index: its close against its
         200-day average, that average's slope, and its realised volatility.
         risk_off describes rough conditions, with wider swings both ways; it
-        isn't a forecast of falling prices. An index that can't be served has
-        a null state and a note saying why.
+        isn't a forecast of falling prices. since is the session the current
+        state began and previous_state the state before it. An index that can't
+        be served has a null state and a note saying why.
         """
         config = market_config.regime
         us, europe = (

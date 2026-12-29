@@ -33,6 +33,22 @@ class MarketRegime(BaseModel):
             "it can't be judged."
         )
     )
+    # Defaulted: a call stamped before these were added has neither.
+    since: date | None = Field(
+        default=None,
+        description=(
+            "The first session of the unbroken run, up to the last session, with "
+            "this state; the first that can be judged when it has held since "
+            "then. Null without a state."
+        ),
+    )
+    previous_state: RegimeState | None = Field(
+        default=None,
+        description=(
+            "The state on the session before since; null when the state has held "
+            "since the first session that can be judged, or without a state."
+        ),
+    )
     ticker: str = Field(description="The index the market is judged by.")
     name: str | None = Field(description="Null when nothing is cached.")
     currency: str | None

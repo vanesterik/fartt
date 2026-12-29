@@ -122,7 +122,7 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | C | `get_performance()` | Hit rate and excess return against the world index ETF, also per market regime |
 | D | prompt `analyze_ticker` | The eight-step procedure |
 | E | `render_chart(ticker, ...)` | Candles, moving averages, zones, volume, RSI/MACD panels, as an image |
-| F | `get_market_regime()` | US and Europe: risk-on, caution or risk-off, from an index against its 200-day average and its volatility |
+| F | `get_market_regime()` | US and Europe: risk-on, caution or risk-off, from an index against its 200-day average and its volatility, and since when |
 | F | `get_sector_strength(ticker)` | The sectors of the stock's market ranked by their return against its index, with the stock beside its sector |
 | G | `get_fundamentals(ticker)` | Margins, debt, growth, valuation ratios, with source and age |
 | G | `compare_peers(ticker)` | Valuation against the sector and the stock's own history |

@@ -125,7 +125,7 @@ def round_value(value: float) -> float:
     return round(float(value), DECIMALS)
 
 
-def _direction(now: float, before: float) -> Direction:
+def direction_of(now: float, before: float) -> Direction:
     # On rounded values: TA-Lib's running sums leave noise in the last digits,
     # which would turn a flat stretch into rising or falling.
     now, before = round_value(now), round_value(before)
@@ -158,7 +158,7 @@ def moving_average(closes: Array, values: Array) -> MovingAverage:
         value=value,
         price_vs="above" if above[-1] else "below",
         distance=round_value((close - value) / value),
-        slope=_direction(value, float(values[-1 - SLOPE_SESSIONS])),
+        slope=direction_of(value, float(values[-1 - SLOPE_SESSIONS])),
         days=_streak(above),
     )
 
@@ -183,7 +183,7 @@ def _rsi(values: Array, config: TechnicalIndicatorsConfig) -> Rsi:
         value=round_value(defined[-1]),
         zone=zones[-1],
         days=_streak([zone == zones[-1] for zone in zones]),
-        direction=_direction(defined[-1], earlier) if earlier is not None else None,
+        direction=direction_of(defined[-1], earlier) if earlier is not None else None,
     )
 
 
@@ -203,7 +203,7 @@ def _macd(line: Array, signal: Array, histogram: Array) -> Macd:
         signal=round_value(signal[-1]),
         histogram=round_value(histogram[-1]),
         histogram_direction=(
-            _direction(float(histogram[-1]), float(histogram[-2]))
+            direction_of(float(histogram[-1]), float(histogram[-2]))
             if len(above) > 1
             else None
         ),

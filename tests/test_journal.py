@@ -575,3 +575,20 @@ def test_a_line_from_before_regimes_reads_without_one_and_stays(tmp_path: Path) 
     assert journal.decisions() == [old, new]
     assert journal.decisions()[0].regime is None
     assert journal_file(tmp_path).read_bytes().startswith(before)
+
+
+def test_a_stamp_from_before_since_reads_with_null_and_stays(tmp_path: Path) -> None:
+    # @AC8
+    journal = Journal(tmp_path)
+    old = journal.append(decision_draft(regime=regime_stamp()))
+    entry = json.loads(journal_file(tmp_path).read_text(encoding="utf-8"))
+    del entry["regime"]["since"], entry["regime"]["previous_state"]
+    before = (json.dumps(entry) + "\n").encode()
+    journal_file(tmp_path).write_bytes(before)
+
+    (read,) = journal.decisions()
+
+    assert read == old
+    assert read.regime is not None
+    assert (read.regime.since, read.regime.previous_state) == (None, None)
+    assert journal_file(tmp_path).read_bytes() == before

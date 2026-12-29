@@ -279,3 +279,20 @@ async def test_a_stamp_stays_as_recorded(tmp_path: Path) -> None:
 
     assert (now["europe"]["state"], now["high_volatility"]) == ("risk_on", 0.4)
     assert listed.structured_content["decisions"][0]["regime"] == recorded
+
+
+@pytest.mark.anyio
+async def test_a_stamp_says_since_when_the_state_holds(tmp_path: Path) -> None:
+    # @AC8
+    fake = market()
+    fake.histories["SPY"] = closing("XNYS", [*RISING[:-1], 108.0])
+    cache = cache_for(fake, tmp_path)
+
+    result = await record(cache, ticker="AAPL", direction="pass")
+
+    assert not result.is_error, result.content
+    stamp = result.structured_content["regime"]
+    assert (stamp["since"], stamp["previous_state"]) == ("2026-10-29", "risk_on")
+    (stored,) = journal_of(cache).decisions()
+    assert stored.regime is not None
+    assert stored.regime.model_dump(mode="json") == stamp
