@@ -1294,7 +1294,10 @@ async def test_record_decision_returns_the_stored_entry(tmp_path: Path) -> None:
     result = await record(cache)
 
     assert not result.is_error, result.content
-    assert result.structured_content == {
+    content = dict(result.structured_content)
+    regime = content.pop("regime")
+    assert (regime["market"], regime["state"]) == ("europe", None)
+    assert content == {
         "id": 1,
         "recorded_at": "2026-10-29T21:00:00Z",
         "ticker": "ASML.AS",
@@ -1314,7 +1317,6 @@ async def test_record_decision_returns_the_stored_entry(tmp_path: Path) -> None:
             "close": 52.0,
         },
         "plan": None,
-        "regime": None,
     }
 
 
@@ -1720,9 +1722,13 @@ async def test_get_decisions_reads_calls_recorded_before_a_restart(
     result = await get_decisions(restarted)
 
     entries = result.structured_content["decisions"]
-    assert [without_read_fields(entry) for entry in entries] == [
-        recorded.structured_content
-    ]
+    stored = dict(recorded.structured_content)
+    # A list carries the regime in short.
+    stored["regime"] = {
+        key: stored["regime"][key]
+        for key in ("market", "state", "based_on", "is_current")
+    }
+    assert [without_read_fields(entry) for entry in entries] == [stored]
 
 
 @pytest.mark.anyio

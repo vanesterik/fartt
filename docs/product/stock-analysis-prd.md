@@ -117,7 +117,7 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | B | `get_indicators(ticker)` | Moving averages, RSI, MACD, ATR, volume, as values with states |
 | B | `get_support_resistance(ticker)` | Price zones with a strength score (touches, volume traded) |
 | B | `get_trend(ticker)` | Trend direction on the daily and weekly timeframes |
-| C | `record_decision(...)` | Stores the call, horizon, reasoning and signals used |
+| C | `record_decision(...)` | Stores the call, horizon, reasoning and signals used, stamped with the regime of the stock's market |
 | C | `score_decisions()` | Scores calls whose horizon has passed against realised prices |
 | C | `get_performance()` | Hit rate and excess return against the world index ETF |
 | D | prompt `analyze_ticker` | The eight-step procedure |

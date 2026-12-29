@@ -54,6 +54,7 @@ from fartt.journal import (
 from fartt.market_config import (
     MARKET_FILE,
     MarketConfig,
+    RegimeConfig,
     load_market_config,
 )
 from fartt.market_regime import (
@@ -198,7 +199,8 @@ INSTRUCTIONS = (
     "return against its index and puts the stock beside its sector: it's "
     "context, the rank doesn't forecast returns. "
     "Record every call, buy or pass, with record_decision when it's made; "
-    "entries can't be changed afterwards. Before a re-analysis of a "
+    "entries can't be changed afterwards. The server stamps each call with "
+    "the regime of the stock's market at that moment. Before a re-analysis of a "
     "ticker, read the earlier calls with get_decisions. "
     "score_decisions scores every call whose horizon has passed against IWDA.AS, in EUR, and every closed plan, as "
     "a trade after costs against IWDA.AS over its holding period. Read "
@@ -1637,6 +1639,22 @@ def _market_regime(
     )
 
 
+def _regime_stamp(
+    tool: str, cache: StockCache, config: RegimeConfig, exchange: str
+) -> RegimeStamp:
+    """
+    The regime of the market a stock on `exchange` trades in, as
+    get_market_regime judges it now, to store with a call on it.
+
+    """
+    market = market_of(exchange)
+    ticker = config.indices.us if market == "us" else config.indices.europe
+    regime = _market_regime(tool, cache, ticker, config.high_volatility)
+    return RegimeStamp(
+        **regime.model_dump(), market=market, high_volatility=config.high_volatility
+    )
+
+
 def _sector(
     tool: str, cache: StockCache, listing: Listing
 ) -> tuple[Sector | None, str | None]:
@@ -2438,7 +2456,9 @@ def build_server(
         be scored later against what the market did. Record every call.
         Entries can't be changed or removed afterwards: a correction is a
         new call. A buy carries its trade plan (see plan_trade); a pass
-        has none.
+        has none. The server also stamps the call with the regime of the
+        stock's market, as get_market_regime judges it at that moment; the
+        market_regime signal is something else: how you weighed it.
         """
         if plan is not None and direction == "pass":
             raise ToolError(
@@ -2491,6 +2511,10 @@ def build_server(
                 f"calendar: {error}. Nothing was recorded. The operator must "
                 f"check {stock.listing.ticker}'s cached candles."
             ) from error
+        # After every check above, so a refused call doesn't update an index.
+        regime = _regime_stamp(
+            "record_decision", cache, market_config.regime, stock.listing.exchange
+        )
         draft = DecisionDraft(
             recorded_at=cache.clock().replace(microsecond=0),
             ticker=stock.listing.ticker,
@@ -2510,6 +2534,7 @@ def build_server(
                 close=round(benchmark.candles[-1].close, DECIMALS),
             ),
             plan=trade_plan,
+            regime=regime,
         )
         try:
             recorded = journal.append(draft)
@@ -2522,7 +2547,7 @@ def build_server(
             ) from error
         logger.info(
             f"record_decision {recorded.ticker}: #{recorded.id} {recorded.direction}, "
-            f"{recorded.horizon} sessions"
+            f"{recorded.horizon} sessions, {regime.market} {regime.state}"
         )
         return recorded
 
