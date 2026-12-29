@@ -124,6 +124,7 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | E | `render_chart(ticker, ...)` | Candles, moving averages, zones, volume, RSI/MACD panels, as an image |
 | F | `get_market_regime()` | US and Europe: risk-on, caution or risk-off, from an index against its 200-day average and its volatility, and since when |
 | F | `get_sector_strength(ticker)` | The sectors of the stock's market ranked by their return against its index, with the stock beside its sector |
+| F | `get_macro_events(ticker)` | Rate decisions and US figures scheduled in a new order's entry window, from the operator's list |
 | G | `get_fundamentals(ticker)` | Margins, debt, growth, valuation ratios, with source and age |
 | G | `compare_peers(ticker)` | Valuation against the sector and the stock's own history |
 | G | `screen(criteria)` | A short list from the universe, with why each ticker passed |
@@ -212,7 +213,7 @@ Built in the order of this table (decided 2026-11-05, at the walking-skeleton mi
 | D. Analysis Pipeline | #91 | The procedure as an MCP prompt; the permission profile |
 | | | **Milestone: walking skeleton.** A full analysis runs end to end on one ticker. |
 | H. Trade Plan & Risk | #95 | Risk config, `plan_trade`, paper portfolio, kill switch |
-| F. Market Context | #93 | `get_market_regime`, `get_sector_strength` |
+| F. Market Context | #93 | `get_market_regime`, `get_sector_strength`, `get_macro_events` |
 | G. Fundamentals & Screening, first part | #94 | `get_fundamentals`, `get_events` |
 | | | **Milestone: paper trading starts.** The clocks for the first gate (3 months) and the deadline (18 months) run from the first recorded plan after this. |
 | G. Fundamentals & Screening, the rest | #94 | `screen`, `compare_peers`, `estimate_value` |

@@ -17,6 +17,7 @@ from fartt.data import (
     exchange_calendar,
     session_after,
 )
+from fartt.events_config import EVENTS_FILE
 from fartt.journal import (
     SIGNALS,
     Decision,
@@ -329,6 +330,7 @@ async def test_the_tools_are_listed(tmp_path: Path) -> None:
         "get_checkin_procedure",
         "get_decisions",
         "get_indicators",
+        "get_macro_events",
         "get_market_regime",
         "get_performance",
         "get_portfolio",
@@ -925,7 +927,9 @@ class FakeServer:
         journal: Journal,
         risk_config: RiskConfig,
         market_config: MarketConfig,
+        events_file: Path,
     ) -> None:
+        self.events_file = events_file
         self.cache = cache
         self.journal = journal
         self.risk_config = risk_config
@@ -956,8 +960,11 @@ def run_main(
         journal: Journal,
         risk_config: RiskConfig,
         market_config: MarketConfig,
+        events_file: Path,
     ) -> FakeServer:
-        built.append(FakeServer(cache, journal, risk_config, market_config))
+        built.append(
+            FakeServer(cache, journal, risk_config, market_config, events_file)
+        )
         return built[-1]
 
     monkeypatch.setattr(server_module, "build_server", fake_build_server)
@@ -1115,6 +1122,38 @@ def test_main_uses_the_repository_assets_by_default(
 
     assert server_module.DEFAULT_ASSETS_DIR == ROOT / "assets"
     assert server.cache.directory("AAPL") == ROOT / "assets" / "stocks" / "AAPL"
+
+
+def test_main_starts_without_an_events_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # @AC4
+    monkeypatch.setenv(server_module.ASSETS_DIR_ENV, str(tmp_path))
+
+    server = run_main(monkeypatch)
+
+    assert server.events_file == tmp_path / EVENTS_FILE
+
+
+def test_the_instructions_say_an_event_isnt_evidence() -> None:
+    sentences = server_module.INSTRUCTIONS.split(". ")
+    sentence = next(s for s in sentences if "get_macro_events" in s)
+    assert "neither for nor against" in sentence
+
+
+@pytest.mark.anyio
+async def test_get_macro_events_is_read_only_and_closed_world(tmp_path: Path) -> None:
+    cache = cache_for(provider([]), tmp_path)
+    async with Client(
+        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+    ) as client:
+        tools = (await client.list_tools()).tools
+
+    tool = next(t for t in tools if t.name == "get_macro_events")
+    assert tool.annotations is not None
+    assert tool.annotations.read_only_hint is True
+    assert tool.annotations.open_world_hint is False
+    assert "ticker" not in tool.input_schema.get("required", [])
 
 
 def test_main_reads_the_assets_dir_from_the_env_file(

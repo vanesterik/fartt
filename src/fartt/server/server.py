@@ -36,6 +36,11 @@ from fartt.data import (
     normalise_ticker,
     session_after,
 )
+from fartt.events_config import (
+    EVENTS_FILE,
+    EventsConfigError,
+    load_events_config,
+)
 from fartt.journal import (
     BENCHMARK,
     BenchmarkClose,
@@ -51,6 +56,7 @@ from fartt.journal import (
     Score,
     Signal,
 )
+from fartt.macro_events import MacroEvents, calculate_macro_events, without_events
 from fartt.market_config import (
     MARKET_FILE,
     MarketConfig,
@@ -201,6 +207,9 @@ INSTRUCTIONS = (
     "get_sector_strength ranks the sectors of a stock's market by their "
     "return against its index and puts the stock beside its sector: it's "
     "context, the rank doesn't forecast returns. "
+    "get_macro_events names the scheduled rate decisions and US figures in the "
+    "window a new order could fill in: name them, they count neither for nor "
+    "against a call. "
     "Record every call, buy or pass, with record_decision when it's made; "
     "entries can't be changed afterwards. The server stamps each call with "
     "the regime of the stock's market at that moment. Before a re-analysis of a "
@@ -411,6 +420,13 @@ class MarketRegimeResult(BaseModel):
     )
     us: MarketRegime
     europe: MarketRegime
+
+
+class MacroEventsResult(MacroEvents):
+    ticker: str | None = Field(description="The ticker asked about, or null.")
+    exchange: str = Field(
+        description="The exchange whose sessions and time zone the answer uses."
+    )
 
 
 class SectorStrengthResult(BaseModel):
@@ -2015,6 +2031,7 @@ def build_server(
     journal: Journal,
     risk_config: RiskConfig,
     market_config: MarketConfig,
+    events_file: Path = DEFAULT_ASSETS_DIR / EVENTS_FILE,
 ) -> MCPServer:
     """
     Build the MCP server on `cache`, which also supplies the provider (for
@@ -2022,6 +2039,7 @@ def build_server(
     recorded), `journal`, where calls are recorded, `risk_config`, the
     operator's limits and costs, and `market_config`, the operator's market
     indices and volatility threshold, both read once at start.
+    `events_file`, the operator's list of macro events, is read on every call.
 
     A factory rather than a module-level server, so tests can pass a cache
     over an in-memory provider and connect with the SDK's in-memory client.
@@ -2300,6 +2318,50 @@ def build_server(
         doesn't forecast returns, so it counts neither for nor against a buy.
         """
         return _sector_strength(cache, market_config, ticker)
+
+    @server.tool(
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
+    )
+    def get_macro_events(
+        ticker: Annotated[
+            str | None,
+            Field(description=f"{TICKER_ARGUMENT} Leave out for Amsterdam."),
+        ] = None,
+    ) -> MacroEventsResult:
+        """
+        Return the scheduled rate decisions (Fed, ECB) and US figures (inflation,
+        jobs) from now to the end of the fifth session a new order could fill in,
+        for every market, in the time of the stock's exchange; without a ticker,
+        Euronext Amsterdam's. Such an event can gap the market through a stop.
+        It's named, not weighed: it counts neither for nor against a call. The
+        dates are the operator's list; warning says when it needs a check,
+        unknown which kinds it can't answer for.
+        """
+        normalised = None
+        if ticker is not None:
+            try:
+                normalised = _analysable_ticker(ticker)
+            except NotAnalysable as error:
+                raise ToolError(str(error)) from error
+        exchange = calendar_for(normalised or BENCHMARK)
+        now = cache.clock()
+        try:
+            config = load_events_config(events_file)
+        except EventsConfigError as error:
+            logger.warning(str(error))
+            result = without_events(error, exchange, now)
+        else:
+            result = calculate_macro_events(config, exchange, now)
+        logger.info(f"get_macro_events {normalised or exchange}")
+        return MacroEventsResult(
+            ticker=normalised,
+            exchange=exchange,
+            window=result.window,
+            events=result.events,
+            unknown=result.unknown,
+            warning=result.warning,
+            note=result.note,
+        )
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def get_support_resistance(
@@ -3137,4 +3199,5 @@ def main() -> None:
         Journal(assets_dir / "journal"),
         risk_config,
         market_config,
+        assets_dir / EVENTS_FILE,
     ).run()

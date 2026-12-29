@@ -192,9 +192,14 @@ def sessions_in_range(exchange: str, start: date, end: date) -> list[date]:
     return [session.date() for session in window]
 
 
+def exchange_time(exchange: str, moment: datetime) -> datetime:
+    """`moment` (timezone-aware) in the exchange's time zone."""
+    return moment.astimezone(exchange_calendar(exchange).tz)
+
+
 def exchange_date(exchange: str, moment: datetime) -> date:
     """The date `moment` (timezone-aware) falls on in the exchange's time zone."""
-    return moment.astimezone(exchange_calendar(exchange).tz).date()
+    return exchange_time(exchange, moment).date()
 
 
 class MarketStatus(NamedTuple):

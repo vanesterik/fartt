@@ -11,6 +11,7 @@ from fartt.data import (
     calendar_for,
     exchange_calendar,
     exchange_date,
+    exchange_time,
     fx_pair,
     last_session_of_week,
     market_status,
@@ -238,3 +239,12 @@ def test_sessions_in_range_is_empty_when_it_starts_after_it_ends() -> None:
 def test_session_before_skips_weekends_and_holidays() -> None:
     assert session_before("XAMS", date(2026, 10, 29), 126) == date(2026, 5, 6)
     assert session_before("XNYS", date(2026, 10, 29), 126) == date(2026, 4, 30)
+
+
+@pytest.mark.parametrize(("exchange", "hour"), [("XNYS", 14), ("XAMS", 20)])
+def test_exchange_time_is_the_moment_in_the_exchanges_zone(
+    exchange: str, hour: int
+) -> None:
+    local = exchange_time(exchange, utc(2027, 1, 27, 19, 0))
+
+    assert (local.date(), local.hour, local.minute) == (date(2027, 1, 27), hour, 0)
