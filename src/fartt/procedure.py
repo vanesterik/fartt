@@ -328,8 +328,8 @@ class CheckinStep(NamedTuple):
 
 
 # The daily check-in, after the US close: settle and read the portfolio, score
-# what's due, read the figures. No analysis: a ticker that needs a new look is
-# named for a separate one.
+# what's due, read the figures and see whether a market turned. No analysis: a
+# ticker that needs a new look is named for a separate one.
 CHECKIN_STEPS: tuple[CheckinStep, ...] = (
     CheckinStep(
         1,
@@ -348,11 +348,18 @@ CHECKIN_STEPS: tuple[CheckinStep, ...] = (
         "get_performance",
         "the plans' figures and the gate.",
     ),
+    CheckinStep(
+        4,
+        REGIME_TOOL,
+        "the state of the US and the European market, since when, and the state "
+        "before it.",
+    ),
 )
 
 CHECKIN_SECTIONS: tuple[str, ...] = (
     "Settled",
     "Portfolio",
+    "Market regime",
     "Open positions",
     "Waiting plans",
     "New scores",
@@ -368,6 +375,15 @@ _CHECKIN_DETAILS = (
     (
         "total value, cash, free cash, drawdown from the peak, the kill switch and "
         "the room left."
+    ),
+    (
+        "one line per market. It changed when `since` equals `based_on`: the new "
+        "state, its date and the old state (`previous_state`). Otherwise it's "
+        "unchanged, with the date the state began. A stale market is reported as "
+        "of its `based_on`, with the `warning`; a null `state` is reported as not "
+        "judged, with the `note`. For example:\n"
+        "   US: changed to caution on 28 Dec, was risk-on\n"
+        "   Europe: unchanged, risk-on since 3 Nov"
     ),
     (
         "each against its plan: last close, distance to stop and target (in ATR), "
@@ -398,15 +414,15 @@ def checkin_prompt() -> str:
     )
     return f"""\
 Run fartt's daily check-in: settle and read the paper portfolio, score what's \
-due, and report, with the server's tools only.
+due, look at the markets, and report, with the server's tools only.
 
 ## The steps
 Call these in order:
 {steps}
 
-No analysis, no new calls or plans in a check-in. If a ticker needs a new look \
-(a position near its stop, stale data, a plan about to expire), name it for a \
-separate analysis.
+No analysis, no new calls or plans in a check-in, also when a market turned \
+risk-off. If a ticker needs a new look (a position near its stop, stale data, a \
+plan about to expire), name it for a separate analysis.
 
 ## Report
 Report to the operator in these sections, in this order; a section with \
