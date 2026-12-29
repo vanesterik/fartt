@@ -14,6 +14,7 @@ from tests.fakes import (
     expiry_line,
     fill_line,
     plan_score_line,
+    regime_stamp,
     reset_line,
 )
 from tests.fakes import decision_score as score
@@ -537,3 +538,40 @@ def test_a_journal_from_before_market_regime_reads_unchanged(tmp_path: Path) -> 
 
     assert journal.decisions() == [stored]
     assert journal.path.read_bytes() == before
+
+
+def test_a_regime_is_stored_with_its_call(tmp_path: Path) -> None:
+    # @AC6
+    stamp = regime_stamp()
+
+    stored = Journal(tmp_path).append(decision_draft(regime=stamp))
+
+    assert stored.regime == stamp
+    assert Journal(tmp_path).decisions()[0].regime == stamp
+
+
+def test_a_regime_without_a_state_round_trips(tmp_path: Path) -> None:
+    # @AC4
+    stamp = regime_stamp(
+        state=None, name=None, currency=None, based_on=None, close=None,
+        sma_200=None, volatility=None, is_current=False, note="Nothing is cached.",
+    )  # fmt: skip
+    Journal(tmp_path).append(decision_draft(regime=stamp))
+
+    assert Journal(tmp_path).decisions()[0].regime == stamp
+
+
+def test_a_line_from_before_regimes_reads_without_one_and_stays(tmp_path: Path) -> None:
+    # @AC7
+    journal = Journal(tmp_path)
+    old = journal.append(decision_draft())
+    entry = json.loads(journal_file(tmp_path).read_text(encoding="utf-8"))
+    del entry["regime"]
+    before = (json.dumps(entry) + "\n").encode()
+    journal_file(tmp_path).write_bytes(before)
+
+    new = journal.append(decision_draft(regime=regime_stamp()))
+
+    assert journal.decisions() == [old, new]
+    assert journal.decisions()[0].regime is None
+    assert journal_file(tmp_path).read_bytes().startswith(before)

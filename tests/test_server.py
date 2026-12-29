@@ -1313,6 +1313,7 @@ async def test_record_decision_returns_the_stored_entry(tmp_path: Path) -> None:
             "close": 52.0,
         },
         "plan": None,
+        "regime": None,
     }
 
 

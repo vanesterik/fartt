@@ -11,7 +11,8 @@ never returned to the agent), which the next append cuts first.
 A call's score is a line with `"kind": "score"` and its `decision_id`,
 written once its horizon has passed. A decision has at most one, and it
 comes after the decision's line. A buy may carry its trade plan in the
-decision line's `plan`.
+decision line's `plan`. A call's `regime` is the server's stamp of the market
+it was made in (`fartt.market_regime`).
 
 A buy's plan is paper traded: a `"kind": "fill"` line when its limit order
 fills, then a `"kind": "exit"` line when the position closes, or a
@@ -42,6 +43,7 @@ from typing import Any, Literal, NamedTuple, cast, get_args
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from fartt.data import SUFFIX_CALENDARS
+from fartt.market_regime import RegimeStamp
 from fartt.trade_plan import LegCosts, TradePlan
 
 # The index every call is measured against: iShares Core MSCI World
@@ -126,6 +128,14 @@ class DecisionDraft(BaseModel):
         description=(
             "The trade plan recorded with a buy, as plan_trade worked it out "
             "when the call was recorded; null without one."
+        ),
+    )
+    # Absent from lines written before calls were stamped, which read as null.
+    regime: RegimeStamp | None = Field(
+        default=None,
+        description=(
+            "The regime of the stock's market when the call was recorded, "
+            "stamped by the server; null for calls from before it was."
         ),
     )
 

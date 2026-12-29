@@ -53,10 +53,10 @@ from fartt.journal import (
 )
 from fartt.market_config import (
     MARKET_FILE,
-    US_CALENDAR,
     MarketConfig,
     load_market_config,
 )
+from fartt.market_regime import MarketName, MarketRegime, market_of
 from fartt.performance import (
     MAX_TICKERS,
     MIN_CALLS,
@@ -116,11 +116,9 @@ from fartt.technical import (
     Atr,
     Macd,
     MovingAverage,
-    RegimeState,
     Rsi,
     Sign,
     TimeframeTrend,
-    Volatility,
     Volume,
     Zone,
     calculate_indicators,
@@ -395,28 +393,6 @@ class TrendResult(BaseModel):
     warning: str | None = Field(default=None, description="What's stale, if anything.")
 
 
-class MarketRegime(BaseModel):
-    state: RegimeState | None = Field(
-        description=(
-            "risk_off: below a falling SMA 200. risk_on: on or above a rising "
-            "one, without high volatility. caution: anything else. Null when "
-            "it can't be judged."
-        )
-    )
-    ticker: str = Field(description="The index the market is judged by.")
-    name: str | None = Field(description="Null when nothing is cached.")
-    currency: str | None
-    based_on: str | None = Field(description="The last cached session (ISO 8601).")
-    close: float | None = Field(description="That session's close.")
-    sma_200: MovingAverage | None
-    volatility: Volatility | None
-    is_current: bool = Field(
-        description="Whether it rests on the exchange's newest closed session."
-    )
-    warning: str | None = Field(default=None, description="What's stale, if anything.")
-    note: str | None = Field(default=None, description="Why something is null.")
-
-
 class MarketRegimeResult(BaseModel):
     high_volatility: float = Field(
         description="The operator's threshold: volatility above it is high."
@@ -428,9 +404,7 @@ class MarketRegimeResult(BaseModel):
 class SectorStrengthResult(BaseModel):
     ticker: str = Field(description="The ticker, in Yahoo's format.")
     name: str = Field(description="The stock's name.")
-    market: Literal["us", "europe"] = Field(
-        description="The stock's market, by where it's listed."
-    )
+    market: MarketName = Field(description="The stock's market, by where it's listed.")
     index: IndexReturn = Field(
         description="The market's index, which the sectors are measured against."
     )
@@ -1631,7 +1605,7 @@ def _market_regime(
         ticker=ticker,
         name=listing.name,
         currency=listing.currency,
-        based_on=candles[-1].date.isoformat(),
+        based_on=candles[-1].date,
         close=regime.close,
         sma_200=regime.sma_200,
         volatility=regime.volatility,
@@ -1727,9 +1701,7 @@ def _sector_strength(
     _refuse_exchange_rate(ticker, f"{tool} works")
     snapshot = _snapshot(tool, cache, ticker, sys.maxsize)
     stock = snapshot.listing
-    market: Literal["us", "europe"] = (
-        "us" if stock.exchange == US_CALENDAR else "europe"
-    )
+    market = market_of(stock.exchange)
     indices = market_config.regime.indices
     index_ticker = indices.us if market == "us" else indices.europe
     table = market_config.sectors.us if market == "us" else market_config.sectors.europe
