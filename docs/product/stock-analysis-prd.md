@@ -119,7 +119,7 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | B | `get_trend(ticker)` | Trend direction on the daily and weekly timeframes |
 | C | `record_decision(...)` | Stores the call, horizon, reasoning and signals used, stamped with the regime of the stock's market |
 | C | `score_decisions()` | Scores calls whose horizon has passed against realised prices |
-| C | `get_performance()` | Hit rate and excess return against the world index ETF |
+| C | `get_performance()` | Hit rate and excess return against the world index ETF, also per market regime |
 | D | prompt `analyze_ticker` | The eight-step procedure |
 | E | `render_chart(ticker, ...)` | Candles, moving averages, zones, volume, RSI/MACD panels, as an image |
 | F | `get_market_regime()` | US and Europe: risk-on, caution or risk-off, from an index against its 200-day average and its volatility |

@@ -15,6 +15,7 @@ from tests.fakes import (
     exit_line,
     fill_line,
     plan_score_line,
+    regime_stamp,
 )
 from tests.test_server import (
     cache_for,
@@ -147,6 +148,10 @@ async def test_an_empty_journal_is_zero_counts_and_a_note(tmp_path: Path) -> Non
         assert content[group]["average_edge"] is None
         assert content[group]["period"] is None
     assert content["tickers"] == []
+    for entry in content["regimes"].values():
+        for side in entry.values():
+            assert side["calls"] == 0
+            assert side["hit_rate"] is None
     assert content["note"] == "No call has been scored yet."
     assert not journal_of(cache).directory.exists()
 
@@ -251,12 +256,42 @@ async def test_the_largest_result_fits(tmp_path: Path) -> None:
             0.0123456,
             ticker=f"LONGTICKER{i:02}.AS",
             signals=every_signal if i % 2 else every_signal[:1],
+            regime=regime_stamp(state=("risk_on", "caution", "risk_off", None)[i % 4]),
+            direction="buy" if i // 4 % 2 else "pass",
         )
 
     content = (await get_performance(cache)).structured_content
 
     assert content["overall"]["hit_rate"] is not None
+    assert all(
+        side["calls"]
+        for entry in content["regimes"].values()
+        for side in entry.values()
+    )
     assert len(json.dumps(content)) < 20_000
+
+
+@pytest.mark.anyio
+async def test_get_performance_splits_the_calls_by_regime(tmp_path: Path) -> None:
+    # @AC8
+    cache = a_cache(tmp_path)
+    for _ in range(10):
+        scored(cache, -0.02, direction="pass", regime=regime_stamp())
+    scored(cache, 0.01)
+
+    regimes = (await get_performance(cache)).structured_content["regimes"]
+
+    assert list(regimes) == ["risk_on", "caution", "risk_off", "unknown"]
+    assert regimes["risk_off"]["pass"] == {
+        "calls": 10,
+        "hit_rate": 1.0,
+        "average_excess_return": -0.02,
+        "average_edge": 0.02,
+        "note": None,
+    }
+    assert regimes["risk_off"]["buy"]["calls"] == 0
+    assert regimes["unknown"]["buy"]["calls"] == 1
+    assert regimes["unknown"]["buy"]["average_edge"] is None
 
 
 def test_the_instructions_mention_get_performance() -> None:
