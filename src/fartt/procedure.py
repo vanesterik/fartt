@@ -10,6 +10,9 @@ the signal names they feed to `TOOL_SIGNALS`) and clearing its `epic`.
 
 from typing import NamedTuple
 
+from fartt.data import calendar_for
+from fartt.market_regime import market_of
+
 
 class Step(NamedTuple):
     number: int
@@ -20,7 +23,8 @@ class Step(NamedTuple):
     tools: tuple[str, ...]
     # The epic that adds the step's tools, for a step without any yet.
     epic: str | None = None
-    # What the agent does with the tools, beyond calling them.
+    # What the agent does with the tools, beyond calling them. `{ticker}` and
+    # `{market}` (the stock's, us or europe) are filled in per prompt.
     detail: str = ""
 
 
@@ -29,6 +33,8 @@ RECORD_TOOL = "record_decision"
 PORTFOLIO_TOOL = "get_portfolio"
 PLAN_TOOL = "plan_trade"
 RISK_CONFIG_TOOL = "get_risk_config"
+REGIME_TOOL = "get_market_regime"
+SECTOR_TOOL = "get_sector_strength"
 # Fixed, so returns in get_performance are comparable across calls; a plan's
 # position closes at its call's horizon, so call and trade cover one span.
 HORIZON = 20
@@ -36,8 +42,31 @@ HORIZON = 20
 VALID_FOR = 5
 
 STEPS: tuple[Step, ...] = (
-    Step(1, "Market context", "Is the market as a whole risk-on or risk-off?", (), "F"),
-    Step(2, "Sector selection", "Which sectors lead and which lag?", (), "F"),
+    Step(
+        1,
+        "Market context",
+        "Is the market as a whole risk-on or risk-off?",
+        (REGIME_TOOL,),
+        detail=(
+            "The market that counts for {ticker} is `{market}`, by where the "
+            "stock is listed. Read its `state` and what it rests on: the close "
+            "against its 200-day average, and the volatility. Mention the other "
+            "market in the report; it isn't weighed. A regime describes "
+            "conditions, it doesn't forecast."
+        ),
+    ),
+    Step(
+        2,
+        "Sector selection",
+        "Which sectors lead and which lag?",
+        (SECTOR_TOOL,),
+        detail=(
+            "Report the sector, its rank and the stock beside its sector, as "
+            "context: it never counts for or against a call and has no signal. "
+            "If the tool fails because the index can't be served, report the "
+            "reason and go on with step 3."
+        ),
+    ),
     Step(3, "Screening", "Which stocks are worth a closer look?", (), "G"),
     Step(
         4,
@@ -104,7 +133,7 @@ STEPS: tuple[Step, ...] = (
         "Make the call and put it in the journal, so it is scored later.",
         (RECORD_TOOL,),
         detail=(
-            "Only now form a view: weigh the evidence of steps 5 to 7 by the "
+            "Only now form a view: weigh the evidence of steps 1 and 5 to 7 by the "
             "decision rules below, make the call, and record it."
         ),
     ),
@@ -113,6 +142,9 @@ STEPS: tuple[Step, ...] = (
 # The journal's signal names (journal.SIGNALS) each tool's output feeds, so
 # the agent names a signal by what it read rather than inventing one.
 TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
+    REGIME_TOOL: ("market_regime",),
+    # The sector ranking is context, not evidence.
+    SECTOR_TOOL: (),
     "get_trend": ("trend",),
     "get_indicators": ("moving_averages", "rsi", "macd", "volume", "atr"),
     "get_support_resistance": ("support_resistance",),
@@ -126,6 +158,7 @@ TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
 
 REPORT_SECTIONS: tuple[str, ...] = (
     "The call",
+    "Market and sector",
     "Evidence for",
     "Evidence against",
     "The plan",
@@ -136,6 +169,11 @@ REPORT_SECTIONS: tuple[str, ...] = (
 
 _REPORT_DETAILS = (
     "`buy`, `pass` (and which kind), or not recorded, with why.",
+    (
+        "the regime of the stock's market with the numbers behind it, and how it "
+        "weighed in the call; the other market's state in a few words; the "
+        "sector, its rank and the stock beside it, as context."
+    ),
     "each piece, with the tool it came from.",
     (
         "each piece, with the tool it came from; never left empty without saying "
@@ -165,7 +203,7 @@ def procedure_tools() -> set[str]:
 
 def _call(tool: str, ticker: str) -> str:
     """How the procedure writes a call of `tool` on `ticker`."""
-    if tool in (PORTFOLIO_TOOL, RISK_CONFIG_TOOL):
+    if tool in (REGIME_TOOL, PORTFOLIO_TOOL, RISK_CONFIG_TOOL):
         return f"`{tool}()`"
     if tool == PLAN_TOOL:
         return f'`{tool}(ticker="{ticker}", entry, stop, target, valid_for)`'
@@ -185,7 +223,8 @@ def _step_text(step: Step, ticker: str) -> str:
     calls = ", then ".join(_call(tool, ticker) for tool in step.tools)
     if step.tools == (RECORD_TOOL,):
         calls = f"`{RECORD_TOOL}`, as below"
-    return f"{heading}\nCall {calls}. {step.detail}"
+    detail = step.detail.format(ticker=ticker, market=market_of(calendar_for(ticker)))
+    return f"{heading}\nCall {calls}. {detail}"
 
 
 def _signals_text() -> str:
@@ -229,13 +268,27 @@ Don't fill it in from your own knowledge or from tools outside this server.
 {steps}
 
 ## Stale data
-If any tool returns `is_current: false`, report it with the tool's warning and \
-don't record a call (`{RECORD_TOOL}` would refuse it anyway).
+Only the stock's own data stops a call: if a tool of step 5 returns \
+`is_current: false`, report it with the tool's warning and don't record a call \
+(`{RECORD_TOOL}` would refuse it anyway).
+A stale or missing market regime or sector ranking is reported with its warning \
+or note, and the call is still made. A stale regime that has a state is weighed \
+as of its `based_on`.
 
 ## Decision rules
 - No `buy` while the weekly trend (`get_trend`'s `weekly.direction`) is \
 `down`. This is the one hard rule.
 - Everything else is weighed together, never scored or summed into points.
+- A `risk_off` state of the stock's market is evidence against a `buy`, not a \
+ban. A `buy` is still possible, but its reasoning names the regime and says why \
+the stock is worth buying despite it. Risk-off is never the only reason for a \
+`pass`: the reasoning names other evidence too. Every call in a `risk_off` \
+market records the `market_regime` signal: `against` on a `buy`, `for` on a \
+`pass`.
+- `risk_on` and `caution` are weighed with the rest. Risk-on alone is never a \
+reason to `buy`.
+- If the market's `state` is null, the reasoning says that the market couldn't \
+be judged; record no `market_regime` signal.
 - When in doubt, `pass`. A `buy` needs the evidence to clearly favour it, and \
 the reasoning must name what speaks against it.
 - Say what kind of `pass` it is, in the reasoning's first words; there are \

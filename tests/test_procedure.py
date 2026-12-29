@@ -1,3 +1,5 @@
+import pytest
+
 from fartt.journal import SIGNALS
 from fartt.procedure import (
     CHECKIN_SECTIONS,
@@ -26,11 +28,18 @@ STEP_NAMES = [
 ]
 
 
-def step_text(number: int) -> str:
+def step_text(number: int, prompt: str = PROMPT) -> str:
     """The prompt's text for step `number`, up to the next heading."""
-    start = PROMPT.index(f"Step {number}:")
-    end = PROMPT.index("\n#", start)
-    return PROMPT[start:end]
+    start = prompt.index(f"Step {number}:")
+    end = prompt.index("\n#", start)
+    return prompt[start:end]
+
+
+def section(name: str) -> str:
+    """The prompt's text under the heading `name`, up to the next one."""
+    start = PROMPT.index(f"## {name}")
+    end = PROMPT.find("\n## ", start)
+    return PROMPT[start:] if end == -1 else PROMPT[start:end]
 
 
 def test_the_steps_are_the_prds_eight_in_order() -> None:
@@ -47,10 +56,12 @@ def test_the_prompt_is_about_the_ticker() -> None:
 
 
 def test_steps_without_tools_are_reported_as_skipped_with_their_epic() -> None:
-    for number, epic in [(1, "F"), (2, "F"), (3, "G"), (4, "G")]:
+    # @AC1
+    for number, epic in [(3, "G"), (4, "G")]:
         assert f"skipped: no tool yet (epic {epic})" in step_text(number)
-    for number in (5, 6, 7, 8):
+    for number in (1, 2, 5, 6, 7, 8):
         assert "skipped: no tool yet" not in step_text(number)
+    assert "epic F" not in PROMPT
     assert "epic H" not in PROMPT
 
 
@@ -140,10 +151,11 @@ def test_the_decision_rules_are_stated() -> None:
 
 
 def test_every_journal_signal_is_named_and_mapped_to_a_tool() -> None:
-    # market_regime has a tool but no step until #168 adds it to step 1.
-    unmapped = {"market_regime"}
+    # @AC2 @AC3
     mapped = {name for names in TOOL_SIGNALS.values() for name in names}
-    assert mapped == set(SIGNALS) - unmapped
+    assert mapped == set(SIGNALS)
+    assert TOOL_SIGNALS["get_market_regime"] == ("market_regime",)
+    assert TOOL_SIGNALS["get_sector_strength"] == ()
     for name in mapped:
         assert f"`{name}`" in PROMPT
 
@@ -191,6 +203,7 @@ def test_the_report_sections_are_named_in_order() -> None:
     # @AC3
     assert REPORT_SECTIONS == (
         "The call",
+        "Market and sector",
         "Evidence for",
         "Evidence against",
         "The plan",
@@ -205,6 +218,8 @@ def test_the_report_sections_are_named_in_order() -> None:
 
 def test_procedure_tools_names_every_tool_the_prompt_uses() -> None:
     assert procedure_tools() == {
+        "get_market_regime",
+        "get_sector_strength",
         "get_decisions",
         "get_trend",
         "get_indicators",
@@ -232,6 +247,87 @@ def test_the_plan_section_reports_the_plan_or_why_there_is_none() -> None:
 
 def test_the_prompt_stays_readable_in_one_go() -> None:
     assert len(PROMPT.split()) < 1500
+
+
+@pytest.mark.parametrize(
+    ("ticker", "market"),
+    [
+        ("AAPL", "us"),
+        ("ASML.AS", "europe"),
+        ("EQNR.OL", "europe"),
+        ("ENEL.MI", "europe"),
+    ],
+)
+def test_step_1_reads_the_regime_of_the_stocks_own_market(
+    ticker: str, market: str
+) -> None:
+    # @AC1
+    text = step_text(1, analysis_prompt(ticker))
+    assert "Call `get_market_regime()`." in text
+    assert f"The market that counts for {ticker} is `{market}`" in text
+    assert "it isn't weighed" in text
+    assert "doesn't forecast" in text
+
+
+def test_step_2_reads_the_sector_as_context() -> None:
+    # @AC1 @AC3
+    text = step_text(2)
+    assert 'Call `get_sector_strength(ticker="ASML.AS")`.' in text
+    assert "never counts for or against a call" in text
+    assert "has no signal" in text
+
+
+def test_step_2_failing_doesnt_stop_the_analysis() -> None:
+    # @AC4
+    text = step_text(2)
+    assert "the index can't be served" in text
+    assert "go on with step 3" in text
+
+
+def test_risk_off_is_evidence_against_a_buy_and_not_a_ban() -> None:
+    # @AC2
+    rules = section("Decision rules")
+    assert "evidence against a `buy`, not a ban" in rules
+    assert "why the stock is worth buying despite it" in rules
+    assert "never the only reason for a `pass`" in rules
+    assert "Every call in a `risk_off` market records the `market_regime` signal" in (
+        rules
+    )
+    assert "`against` on a `buy`, `for` on a `pass`" in rules
+    assert "This is the one hard rule" in rules
+
+
+def test_the_other_states_are_weighed_and_a_null_one_is_said() -> None:
+    # @AC2
+    rules = section("Decision rules")
+    assert "`risk_on` and `caution` are weighed with the rest" in rules
+    assert "Risk-on alone is never a reason to `buy`" in rules
+    assert "the market couldn't be judged" in rules
+    assert "record no `market_regime` signal" in rules
+
+
+def test_only_the_stocks_own_stale_data_stops_a_call() -> None:
+    # @AC4
+    stale = section("Stale data")
+    assert "a tool of step 5 returns `is_current: false`" in stale
+    assert "don't record a call" in stale
+    assert "stale or missing market regime or sector ranking" in stale
+    assert "the call is still made" in stale
+
+
+def test_the_report_says_how_the_market_weighed() -> None:
+    # @AC3
+    report = section("Report")
+    start = report.index("**Market and sector**")
+    text = report[start : report.index("**Evidence for**")]
+    assert "the numbers behind it" in text
+    assert "how it weighed" in text
+    assert "the other market's state in a few words" in text
+    assert "as context" in text
+
+
+def test_the_view_weighs_the_market_too() -> None:
+    assert "the evidence of steps 1 and 5 to 7" in step_text(8)
 
 
 CHECKIN = checkin_prompt()
