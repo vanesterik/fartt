@@ -1,0 +1,61 @@
+# The scheduled events get_macro_events names. The server reads this file on
+# every call, so a change takes effect at once; without a list it can use, it
+# still runs and reports every kind as unknown. The code holds no defaults.
+#
+# To update it: compare the dates with each page, correct them, move `through`
+# to the last day they're complete for, set `checked` to today, and commit.
+# After `through` a kind is unknown; 30 days after `checked` a reminder starts.
+# `time` is local to `time_zone`. The pages of bls.gov open only in a browser.
+
+[fed_rate_decision]
+name = "Fed rate decision"
+market = "us"
+time = 14:00:00
+time_zone = "America/New_York"
+# 26-27 October is a meeting about strategy, without a rate decision.
+dates = [
+    2027-01-27, 2027-03-17, 2027-04-28, 2027-06-09, 2027-07-28, 2027-09-15,
+    2027-11-17,
+]
+through = 2027-12-31
+checked = 2026-12-29
+page = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[ecb_rate_decision]
+name = "ECB rate decision"
+market = "europe"
+time = 14:15:00
+time_zone = "Europe/Berlin"   # Frankfurt
+dates = [
+    2027-02-04, 2027-03-18, 2027-04-29, 2027-06-10, 2027-07-22, 2027-09-09,
+    2027-10-28, 2027-12-16,
+]
+through = 2027-12-31
+checked = 2026-12-29
+page = "https://www.ecb.europa.eu/press/calendars/mgcgc/html/index.en.html"
+
+[us_cpi]
+name = "US inflation (CPI)"
+market = "us"
+time = 08:30:00
+time_zone = "America/New_York"
+dates = [
+    2027-01-13, 2027-02-11, 2027-03-10, 2027-04-13, 2027-05-12, 2027-06-10,
+    2027-07-14, 2027-08-11, 2027-09-14, 2027-10-14, 2027-11-10, 2027-12-10,
+]
+through = 2027-12-31
+checked = 2026-12-29
+page = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[us_jobs]
+name = "US jobs report"
+market = "us"
+time = 08:30:00
+time_zone = "America/New_York"
+dates = [
+    2027-01-08, 2027-02-05, 2027-03-05, 2027-04-02, 2027-05-07, 2027-06-04,
+    2027-07-02, 2027-08-06, 2027-09-03, 2027-10-08, 2027-11-05, 2027-12-03,
+]
+through = 2027-12-31
+checked = 2026-12-29
+page = "https://www.bls.gov/schedule/news_release/empsit.htm"
