@@ -56,7 +56,13 @@ from fartt.market_config import (
     MarketConfig,
     load_market_config,
 )
-from fartt.market_regime import MarketName, MarketRegime, market_of
+from fartt.market_regime import (
+    MarketName,
+    MarketRegime,
+    RegimeStamp,
+    RegimeSummary,
+    market_of,
+)
 from fartt.performance import (
     MAX_TICKERS,
     MIN_CALLS,
@@ -142,12 +148,13 @@ from fartt.trade_plan import (
 MAX_CANDLES = 200
 # A worst-case journal entry in get_decisions' list (2,000 characters of
 # reasoning, every signal with a 200-character note, its score, a buy's plan
-# in summary and its closed paper position, fill and exit, #144) is about
-# 6,100 characters of JSON, so ten are about 61,200, under
-# MAX_DECISIONS_CHARS. That bound, 65,000 characters (#165), is about 21,700
-# tokens at one token per three characters, the pessimistic rate for
-# numbers: under the limit above. Narrowing by ticker or status reaches
-# older calls; get_decisions(id=...) returns one call with its full plan.
+# in summary and its closed paper position, fill and exit, #144, and its market
+# regime in short, #167) is about 6,200 characters of JSON, so ten are about
+# 62,200, under MAX_DECISIONS_CHARS. That bound, 65,000 characters (#165), is
+# about 21,700 tokens at one token per three characters, the pessimistic rate
+# for numbers: under the limit above. Narrowing by ticker or status reaches
+# older calls; get_decisions(id=...) returns one call with its full plan and
+# regime.
 MAX_DECISIONS = 10
 MAX_DECISIONS_CHARS = 65_000
 # A scored call or plan is about 200 characters and one not scored about
@@ -498,6 +505,15 @@ class JournalEntry(Decision):
         description=(
             "A buy's trade plan: in full when one call is asked for by id, "
             "in summary in a list; null without a plan."
+        ),
+    )
+    # Wider than Decision's too: a list carries each regime in short.
+    regime: RegimeStamp | RegimeSummary | None = Field(  # pyright: ignore[reportIncompatibleVariableOverride]
+        default=None,
+        description=(
+            "The regime of the stock's market when the call was recorded: in "
+            "full when one call is asked for by id, in short in a list; null "
+            "for calls from before it was stamped."
         ),
     )
     position: Position | None = Field(
@@ -974,22 +990,28 @@ def _entry(
     *,
     brief: bool,
 ) -> JournalEntry:
-    """A call with its state now; its plan in summary when `brief`."""
+    """A call with its state now; its plan and regime in short when `brief`."""
     plan = decision.plan
+    regime = decision.regime
     return JournalEntry(
-        **decision.model_dump(exclude={"plan"}),
+        **decision.model_dump(exclude={"plan", "regime"}),
         status=_status(decision, scores),
         horizon_passed=_horizon_passed(decision, now),
         score=scores.get(decision.id),
         plan=PlanSummary.of(plan) if brief and plan is not None else plan,
         position=_position(decision, positions),
+        regime=RegimeSummary.of(regime) if brief and regime is not None else regime,
     )
 
 
 def _one_decision(
     cache: StockCache, journal: Journal, decision_id: int
 ) -> DecisionsResult:
-    """get_decisions(id=...): the call with its full plan, or none and a note."""
+    """
+    get_decisions(id=...): the call with its full plan and regime, or none and a
+    note.
+
+    """
     try:
         decisions = journal.decisions()
         scores = journal.scores()
@@ -2543,8 +2565,8 @@ def build_server(
             Field(
                 ge=1,
                 description=(
-                    "One call by its id, with its full trade plan; without "
-                    "status, ticker or limit."
+                    "One call by its id, with its full trade plan and market "
+                    "regime; without status, ticker or limit."
                 ),
             ),
         ] = None,
@@ -2555,7 +2577,8 @@ def build_server(
         score_decisions scores it; horizon_passed says whether it's due. A
         scored call carries its score. A buy's trade plan is listed in
         summary; ask for the call by id for the whole plan, costs and
-        limits included. A call with a plan carries its paper position
+        limits included. A call's market regime is listed in short too; by id
+        it's the whole stamp. A call with a plan carries its paper position
         (waiting, open, closed or expired, with its fill, exit or expiry) as
         settle_positions last settled it; reading doesn't settle.
         """
