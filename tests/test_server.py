@@ -2239,6 +2239,7 @@ async def test_get_analysis_procedure_is_read_only_with_one_ticker_argument(
 async def test_get_analysis_procedure_returns_the_prompts_text(
     tmp_path: Path, ticker: str, normalised: str
 ) -> None:
+    # @AC5
     fake = provider([])
     fake.reachable = False
     cache = cache_for(fake, tmp_path)
