@@ -219,6 +219,7 @@ def test_the_report_sections_are_named_in_order() -> None:
 def test_procedure_tools_names_every_tool_the_prompt_uses() -> None:
     assert procedure_tools() == {
         "get_market_regime",
+        "get_macro_events",
         "get_sector_strength",
         "get_decisions",
         "get_trend",
@@ -263,7 +264,7 @@ def test_step_1_reads_the_regime_of_the_stocks_own_market(
 ) -> None:
     # @AC1
     text = step_text(1, analysis_prompt(ticker))
-    assert "Call `get_market_regime()`." in text
+    assert "Call `get_market_regime()`" in text
     assert f"The market that counts for {ticker} is `{market}`" in text
     assert "it isn't weighed" in text
     assert "doesn't forecast" in text
@@ -421,3 +422,40 @@ def test_the_checkin_reports_a_stale_or_unjudged_market_as_such() -> None:
 
 def test_a_market_that_turned_risk_off_leads_to_no_call() -> None:
     assert "also when a market turned risk-off" in CHECKIN
+
+
+def test_step_1_reads_the_events_after_the_regime() -> None:
+    # @AC7
+    text = step_text(1)
+    assert (
+        'Call `get_market_regime()`, then `get_macro_events(ticker="ASML.AS")`.' in text
+    )
+    assert "Report each one, or that none is scheduled" in text
+    assert "what is unknown and why" in text
+    assert "pass on its `warning`" in text
+
+
+def test_an_event_is_named_and_never_weighed() -> None:
+    # @AC7
+    rules = section("Decision rules")
+    assert "is named and never counts for or against a call" in rules
+    assert "never a reason for a `pass`" in rules
+    assert "changes nothing about the plan's prices or `valid_for`" in rules
+    assert "has no signal" in rules
+    assert "`buy`'s reasoning names each event in the window" in rules
+    assert "why the entry still makes sense with it ahead" in rules
+    assert "or says that events are unknown" in rules
+    assert "Unknown events or an overdue check never stop a call" in rules
+    assert TOOL_SIGNALS["get_macro_events"] == ()
+
+
+def test_the_report_names_the_events_with_the_market_and_the_plan() -> None:
+    # @AC7
+    report = section("Report")
+    market = report[
+        report.index("**Market and sector**") : report.index("**Evidence for**")
+    ]
+    plan = report[report.index("**The plan**") : report.index("**Skipped steps**")]
+    assert "the macro events in the window, that none is scheduled" in market
+    assert "what is unknown and why, with the `warning`" in market
+    assert "name the macro events in its window" in plan

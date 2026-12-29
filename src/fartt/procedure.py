@@ -34,6 +34,7 @@ PORTFOLIO_TOOL = "get_portfolio"
 PLAN_TOOL = "plan_trade"
 RISK_CONFIG_TOOL = "get_risk_config"
 REGIME_TOOL = "get_market_regime"
+EVENTS_TOOL = "get_macro_events"
 SECTOR_TOOL = "get_sector_strength"
 # Fixed, so returns in get_performance are comparable across calls; a plan's
 # position closes at its call's horizon, so call and trade cover one span.
@@ -46,13 +47,16 @@ STEPS: tuple[Step, ...] = (
         1,
         "Market context",
         "Is the market as a whole risk-on or risk-off?",
-        (REGIME_TOOL,),
+        (REGIME_TOOL, EVENTS_TOOL),
         detail=(
             "The market that counts for {ticker} is `{market}`, by where the "
             "stock is listed. Read its `state` and what it rests on: the close "
             "against its 200-day average, and the volatility. Mention the other "
             "market in the report; it isn't weighed. A regime describes "
-            "conditions, it doesn't forecast."
+            "conditions, it doesn't forecast. `get_macro_events` names the "
+            "scheduled rate decisions and US figures up to the end of the window "
+            "a new order could fill in. Report each one, or that none is "
+            "scheduled, or what is unknown and why, and pass on its `warning`."
         ),
     ),
     Step(
@@ -143,6 +147,8 @@ STEPS: tuple[Step, ...] = (
 # the agent names a signal by what it read rather than inventing one.
 TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
     REGIME_TOOL: ("market_regime",),
+    # An event is named, not weighed.
+    EVENTS_TOOL: (),
     # The sector ranking is context, not evidence.
     SECTOR_TOOL: (),
     "get_trend": ("trend",),
@@ -172,7 +178,9 @@ _REPORT_DETAILS = (
     (
         "the regime of the stock's market with the numbers behind it, and how it "
         "weighed in the call; the other market's state in a few words; the "
-        "sector, its rank and the stock beside it, as context."
+        "sector, its rank and the stock beside it, as context; the macro events "
+        "in the window, that none is scheduled, or what is unknown and why, "
+        "with the `warning`."
     ),
     "each piece, with the tool it came from.",
     (
@@ -182,7 +190,8 @@ _REPORT_DETAILS = (
     (
         "the plan as accepted (shares, entry, stop, target, risk, "
         "reward-to-risk, valid until) or why there is none: refused, with the "
-        "limit, or no room in the portfolio."
+        "limit, or no room in the portfolio. With a plan, name the macro events "
+        "in its window."
     ),
     'each as "skipped: no tool yet (epic X)".',
     (
@@ -289,6 +298,11 @@ market records the `market_regime` signal: `against` on a `buy`, `for` on a \
 reason to `buy`.
 - If the market's `state` is null, the reasoning says that the market couldn't \
 be judged; record no `market_regime` signal.
+- A macro event in the window is named and never counts for or against a call: \
+it's never a reason for a `pass`, changes nothing about the plan's prices or \
+`valid_for`, and has no signal. A `buy`'s reasoning names each event in the \
+window and says why the entry still makes sense with it ahead, or says that \
+events are unknown. Unknown events or an overdue check never stop a call.
 - When in doubt, `pass`. A `buy` needs the evidence to clearly favour it, and \
 the reasoning must name what speaks against it.
 - Say what kind of `pass` it is, in the reasoning's first words; there are \
