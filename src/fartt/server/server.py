@@ -70,6 +70,7 @@ from fartt.performance import (
     Gate,
     Group,
     PlanPerformance,
+    Regimes,
     SignalPerformance,
     TickerPerformance,
     calculate_gate,
@@ -204,8 +205,8 @@ INSTRUCTIONS = (
     "ticker, read the earlier calls with get_decisions. "
     "score_decisions scores every call whose horizon has passed against IWDA.AS, in EUR, and every closed plan, as "
     "a trade after costs against IWDA.AS over its holding period. Read "
-    "get_performance to see how the calls have done, overall, per signal "
-    "and per ticker; they are calls, not trades: no costs or position "
+    "get_performance to see how the calls have done, overall, per signal, "
+    "per market regime and per ticker; they are calls, not trades: no costs or position "
     "sizes. Its plans block reports the closed plans after costs, and its "
     "gate whether the stage 1 gate is met. Before analysing a "
     "ticker, call get_analysis_procedure with it, first, and follow what it "
@@ -822,7 +823,8 @@ class PerformanceResult(BaseModel):
     min_calls: int = Field(
         description=(
             "How many scored calls a group (overall, buy, pass, either side "
-            "of a signal) needs before it reports a rate or average."
+            "of a signal, either side of a regime) needs before it reports a "
+            "rate or average."
         )
     )
     scored: int = Field(description="How many calls are scored: overall.calls.")
@@ -846,6 +848,12 @@ class PerformanceResult(BaseModel):
         description=(
             "Each signal record_decision takes, in order: the scored calls "
             "that used it (for or against) next to those that didn't."
+        )
+    )
+    regimes: Regimes = Field(
+        description=(
+            "The scored calls by the regime of the stock's market when each was "
+            "recorded, buys and passes apart; all entries add up to overall."
         )
     )
     tickers: list[TickerPerformance] = Field(
@@ -2941,8 +2949,9 @@ def build_server(
         """
         How the scored calls have done against IWDA.AS, in EUR: the hit rate
         and the average return, benchmark return, excess return and edge,
-        overall, for buy and pass, per signal (used against not used) and
-        per ticker. Edge is the excess return for a buy and its negation for
+        overall, for buy and pass, per signal (used against not used), per
+        market regime the call was made in (buys and passes apart) and per
+        ticker. Edge is the excess return for a buy and its negation for
         a pass, so above 0 means right on average; read it, not the excess
         return, for a group mixing both. Calls, not trades: no costs or
         position sizes. Open calls are counted, not figured. Next to them,
@@ -2986,6 +2995,7 @@ def build_server(
             buy=performance.buy,
             pass_=performance.pass_,
             signals=performance.signals,
+            regimes=performance.regimes,
             tickers=performance.tickers,
             plans=plans,
             gate=gate,

@@ -21,6 +21,7 @@ from fartt.performance import (
     PlanPerformance,
     PlanPeriod,
     ReasonGroup,
+    Side,
     calculate_gate,
     calculate_performance,
     calculate_plans,
@@ -32,6 +33,7 @@ from tests.fakes import (
     exit_line,
     fill_line,
     plan_score_line,
+    regime_stamp,
 )
 
 
@@ -232,6 +234,54 @@ def test_a_zero_edge_is_not_negative_zero() -> None:
 
     assert pass_.average_edge == 0.0
     assert str(pass_.average_edge) == "0.0"
+
+
+def test_regimes_split_the_scored_calls_by_state_and_direction() -> None:
+    # @AC8
+    journal = Journal()
+    off = regime_stamp()
+    for _ in range(10):
+        journal.scored(-0.02, regime=off)
+    for _ in range(9):
+        journal.scored(-0.02, direction="pass", regime=off)
+    journal.scored(0.01, regime=regime_stamp(state="risk_on"))
+    journal.scored(0.01, direction="pass", regime=regime_stamp(state="caution"))
+    journal.scored(0.01, regime=regime_stamp(state=None))
+    journal.scored(0.01)  # From before the stamp
+    journal.open(regime=off)
+
+    performance = calculate_performance(journal.decisions, journal.scores)
+
+    regimes = performance.regimes
+    assert regimes.risk_off.buy == Side(
+        calls=10, hit_rate=0.0, average_excess_return=-0.02, average_edge=-0.02
+    )
+    assert regimes.risk_off.pass_ == Side(
+        calls=9,
+        hit_rate=None,
+        average_excess_return=None,
+        average_edge=None,
+        note="9 scored calls; needs 1 more (minimum 10).",
+    )
+    assert (regimes.risk_on.buy.calls, regimes.risk_on.pass_.calls) == (1, 0)
+    assert (regimes.caution.buy.calls, regimes.caution.pass_.calls) == (0, 1)
+    assert (regimes.unknown.buy.calls, regimes.unknown.pass_.calls) == (2, 0)
+    entries = (regimes.risk_on, regimes.caution, regimes.risk_off, regimes.unknown)
+    assert (
+        sum(entry.buy.calls + entry.pass_.calls for entry in entries)
+        == performance.overall.calls
+        == 23
+    )
+
+
+def test_a_stale_stamp_counts_under_its_state() -> None:
+    # @AC8
+    journal = Journal()
+    journal.scored(0.01, regime=regime_stamp(is_current=False, warning="Behind."))
+
+    performance = calculate_performance(journal.decisions, journal.scores)
+
+    assert performance.regimes.risk_off.buy.calls == 1
 
 
 def test_every_signal_is_listed_in_order() -> None:

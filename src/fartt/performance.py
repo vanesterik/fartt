@@ -20,9 +20,10 @@ from datetime import date
 from statistics import fmean
 from typing import NamedTuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from fartt.journal import SIGNALS, Decision, Exit, Fill, PlanScore, Positions, Score
+from fartt.technical import RegimeState
 
 # How many scored calls a group needs before it reports a rate or average.
 MIN_CALLS = 10
@@ -83,8 +84,12 @@ class Group(BaseModel):
     )
 
 
-class SignalSide(BaseModel):
-    """The scored calls on one side of a signal: used, or not."""
+class Side(BaseModel):
+    """
+    The scored calls on one side of a split: a signal used or not, or a
+    regime's buys or passes.
+
+    """
 
     calls: int = Field(description="How many scored calls are on this side.")
     hit_rate: float | None = Field(
@@ -92,7 +97,8 @@ class SignalSide(BaseModel):
     )
     average_excess_return: float | None = Field(
         description=(
-            "The mean excess return; buy and pass cancel here, so read average_edge."
+            "The mean excess return; where buys and passes mix they cancel here, "
+            "so read average_edge."
         )
     )
     average_edge: float | None = Field(
@@ -108,10 +114,35 @@ class SignalPerformance(BaseModel):
     """A signal's step value: the calls that used it against those that didn't."""
 
     signal: str = Field(description="The signal's name, as record_decision takes it.")
-    used: SignalSide = Field(
-        description="The scored calls that named it, for or against."
+    used: Side = Field(description="The scored calls that named it, for or against.")
+    not_used: Side = Field(description="The scored calls that didn't.")
+
+
+class RegimePerformance(BaseModel):
+    """The scored calls made in one market regime, buys and passes apart."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    buy: Side = Field(description="The scored buy calls.")
+    pass_: Side = Field(
+        validation_alias="pass",
+        serialization_alias="pass",
+        description="The scored pass calls.",
     )
-    not_used: SignalSide = Field(description="The scored calls that didn't.")
+
+
+class Regimes(BaseModel):
+    """The scored calls by the regime stamped on each."""
+
+    risk_on: RegimePerformance = Field(description="Recorded in a risk-on market.")
+    caution: RegimePerformance = Field(description="Recorded in a caution market.")
+    risk_off: RegimePerformance = Field(description="Recorded in a risk-off market.")
+    unknown: RegimePerformance = Field(
+        description=(
+            "The scored calls without a state: from before calls were stamped, "
+            "or stamped when the index had none."
+        )
+    )
 
 
 class TickerPerformance(BaseModel):
@@ -139,6 +170,7 @@ class Performance(NamedTuple):
     buy: Group
     pass_: Group
     signals: list[SignalPerformance]
+    regimes: Regimes
     tickers: list[TickerPerformance]
     more_tickers: int  # How many tickers the cap left out.
 
@@ -159,6 +191,12 @@ def calculate_performance(
         buy=_group([(d, s) for d, s in scored if d.direction == "buy"]),
         pass_=_group([(d, s) for d, s in scored if d.direction == "pass"]),
         signals=[_signal(name, scored) for name in SIGNALS],
+        regimes=Regimes(
+            risk_on=_regime("risk_on", scored),
+            caution=_regime("caution", scored),
+            risk_off=_regime("risk_off", scored),
+            unknown=_regime(None, scored),
+        ),
         tickers=tickers[:MAX_TICKERS],
         more_tickers=max(len(tickers) - MAX_TICKERS, 0),
     )
@@ -167,21 +205,34 @@ def calculate_performance(
 def _signal(name: str, calls: Sequence[tuple[Decision, Score]]) -> SignalPerformance:
     used = [(d, s) for d, s in calls if any(sig.name == name for sig in d.signals)]
     not_used = [(d, s) for d, s in calls if all(sig.name != name for sig in d.signals)]
-    return SignalPerformance(
-        signal=name, used=_signal_side(used), not_used=_signal_side(not_used)
+    return SignalPerformance(signal=name, used=_side(used), not_used=_side(not_used))
+
+
+def _regime(
+    state: RegimeState | None, calls: Sequence[tuple[Decision, Score]]
+) -> RegimePerformance:
+    """The calls stamped `state`; None: without a stamp, or with no state in it."""
+    made_in = [
+        (d, s)
+        for d, s in calls
+        if (d.regime.state if d.regime is not None else None) == state
+    ]
+    return RegimePerformance(
+        buy=_side([(d, s) for d, s in made_in if d.direction == "buy"]),
+        pass_=_side([(d, s) for d, s in made_in if d.direction == "pass"]),
     )
 
 
-def _signal_side(calls: Sequence[tuple[Decision, Score]]) -> SignalSide:
+def _side(calls: Sequence[tuple[Decision, Score]]) -> Side:
     if len(calls) < MIN_CALLS:
-        return SignalSide(
+        return Side(
             calls=len(calls),
             hit_rate=None,
             average_excess_return=None,
             average_edge=None,
             note=_short_note(len(calls)),
         )
-    return SignalSide(
+    return Side(
         calls=len(calls),
         hit_rate=_hit_rate(calls),
         average_excess_return=_mean([s.excess_return for _, s in calls]),
