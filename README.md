@@ -84,6 +84,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 - **Never delete `assets/journal/`.** It's the record of every call, it can't be rebuilt, and it isn't in git. `assets/stocks/` is only a cache and is safe to delete.
 - **Risk limits and trading costs** are in `assets/risk.toml`. Restart the session after changing them.
 - **The market indices, the volatility threshold and the sector funds** are in `assets/market.toml`. Restart the session after changing them.
+- **The dates of rate decisions and US figures** are in `assets/events.toml`. Every month or so, compare them with the page listed for each kind, correct them, set `checked` to that day and commit. A change takes effect at once. The dates run to the end of 2027; extend them, and `through`, when the 2028 calendars are out.
 - **After the kill switch trips,** run `get_portfolio` in a session first, then `task reset-kill-switch -- --note "why"` in a shell.
 - **Prices** come from Yahoo Finance through [yfinance](https://github.com/ranaroussi/yfinance): daily, delayed and unofficial.
 
@@ -98,7 +99,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 | `src/fartt/technical/` | Indicators, trend, support and resistance |
 | `src/fartt/trade_plan.py`, `positions.py`, `portfolio.py` | Plans, paper trading and the portfolio |
 | `src/fartt/journal.py`, `scoring.py`, `performance.py` | The journal, its scores and the results |
-| `assets/` | The risk limits, the market indices and sector funds, the journal and the price cache |
+| `assets/` | The risk limits, the market indices and sector funds, the event dates, the journal and the price cache |
 | `CLAUDE.md` | The detailed technical reference, also read by Claude Code |
 
 `task --list` shows every command, and `task check` runs all the checks the git hooks run.
