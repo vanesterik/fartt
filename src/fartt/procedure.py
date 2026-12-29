@@ -342,8 +342,8 @@ class CheckinStep(NamedTuple):
 
 
 # The daily check-in, after the US close: settle and read the portfolio, score
-# what's due, read the figures and see whether a market turned. No analysis: a
-# ticker that needs a new look is named for a separate one.
+# what's due, read the figures, see whether a market turned and name the events
+# ahead. No analysis: a ticker that needs a new look is named for a separate one.
 CHECKIN_STEPS: tuple[CheckinStep, ...] = (
     CheckinStep(
         1,
@@ -368,12 +368,19 @@ CHECKIN_STEPS: tuple[CheckinStep, ...] = (
         "the state of the US and the European market, since when, and the state "
         "before it.",
     ),
+    CheckinStep(
+        5,
+        EVENTS_TOOL,
+        "the macro events scheduled in the coming 5 sessions, on Euronext "
+        "Amsterdam's days and in its time.",
+    ),
 )
 
 CHECKIN_SECTIONS: tuple[str, ...] = (
     "Settled",
     "Portfolio",
     "Market regime",
+    "Upcoming events",
     "Open positions",
     "Waiting plans",
     "New scores",
@@ -398,6 +405,14 @@ _CHECKIN_DETAILS = (
         "judged, with the `note`. For example:\n"
         "   US: changed to caution on 28 Dec, was risk-on\n"
         "   Europe: unchanged, risk-on since 3 Nov"
+    ),
+    (
+        "each event with its date and time, or that none is scheduled; what is "
+        "unknown, with the reason (the `note` when the list can't be used); and "
+        "each kind its `warning` says to check, with the page. For example:\n"
+        "   Upcoming events (to 6 Jan, Amsterdam time)\n"
+        "   None scheduled.\n"
+        "   To check: Fed rate decision, last checked 41 days ago: <page>"
     ),
     (
         "each against its plan: last close, distance to stop and target (in ATR), "
@@ -428,7 +443,7 @@ def checkin_prompt() -> str:
     )
     return f"""\
 Run fartt's daily check-in: settle and read the paper portfolio, score what's \
-due, look at the markets, and report, with the server's tools only.
+due, look at the markets and the events ahead, and report, with the server's tools only.
 
 ## The steps
 Call these in order:
