@@ -341,6 +341,7 @@ def test_the_checkin_calls_its_tools_in_order() -> None:
         "score_decisions",
         "get_performance",
         "get_market_regime",
+        "get_macro_events",
     ]
     positions = [CHECKIN.index(f"`{step.tool}()`") for step in CHECKIN_STEPS]
     assert positions == sorted(positions)
@@ -360,6 +361,7 @@ def test_the_checkin_report_sections_are_named_in_order() -> None:
         "Settled",
         "Portfolio",
         "Market regime",
+        "Upcoming events",
         "Open positions",
         "Waiting plans",
         "New scores",
@@ -397,6 +399,7 @@ def test_checkin_tools_names_every_tool_the_checkin_uses() -> None:
         "score_decisions",
         "get_performance",
         "get_market_regime",
+        "get_macro_events",
     }
     for tool in checkin_tools():
         assert tool in CHECKIN
@@ -459,3 +462,16 @@ def test_the_report_names_the_events_with_the_market_and_the_plan() -> None:
     assert "the macro events in the window, that none is scheduled" in market
     assert "what is unknown and why, with the `warning`" in market
     assert "name the macro events in its window" in plan
+
+
+def test_the_checkin_reports_the_upcoming_events() -> None:
+    # @AC8
+    report = CHECKIN[CHECKIN.index("## Report") :]
+    text = report[
+        report.index("**Upcoming events**") : report.index("**Open positions**")
+    ]
+    assert "or that none is scheduled" in text
+    assert "what is unknown, with the reason" in text
+    assert "each kind its `warning` says to check, with the page" in text
+    assert "Upcoming events (to 6 Jan, Amsterdam time)" in text
+    assert "To check: Fed rate decision, last checked 41 days ago: <page>" in text
