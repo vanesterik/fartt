@@ -46,6 +46,7 @@ from tests.fakes import (
     decision_score,
     exit_line,
     fill_line,
+    regime_stamp,
     stock_candle,
 )
 
@@ -1973,6 +1974,7 @@ async def test_ten_of_the_largest_calls_fit_within_max_decisions_chars(
         reasoning="x" * 2000,
         signals=[Signal(name=name, stance="for", note="n" * 200) for name in SIGNALS],
         plan=largest_plan(),
+        regime=regime_stamp(is_current=False, warning="w" * 200),
     )
     seed(cache, *(largest for _ in range(12)))
     for decision_id in range(1, 13):
@@ -1990,10 +1992,48 @@ async def test_ten_of_the_largest_calls_fit_within_max_decisions_chars(
         for entry in result.structured_content["decisions"]
     )
     assert len(result.structured_content["decisions"]) == 10
+    assert all(
+        set(entry["regime"]) == {"market", "state", "based_on", "is_current"}
+        for entry in result.structured_content["decisions"]
+    )
     assert server_module.MAX_DECISIONS_CHARS == 65_000
     assert (
         len(json.dumps(result.structured_content)) < server_module.MAX_DECISIONS_CHARS
     )
+
+
+@pytest.mark.anyio
+async def test_a_list_has_the_regime_in_short_and_an_id_in_full(
+    tmp_path: Path,
+) -> None:
+    # @AC5
+    cache = cache_for(provider(sessions("XAMS", 3)), tmp_path)
+    stamp = regime_stamp()
+    seed(cache, decision_draft(regime=stamp))
+
+    (listed,) = (await get_decisions(cache)).structured_content["decisions"]
+    (whole,) = (await get_decisions(cache, id=1)).structured_content["decisions"]
+
+    assert listed["regime"] == {
+        "market": "europe",
+        "state": "risk_off",
+        "based_on": "2026-10-29",
+        "is_current": True,
+    }
+    assert whole["regime"] == stamp.model_dump(mode="json")
+
+
+@pytest.mark.anyio
+async def test_a_call_from_before_regimes_has_none(tmp_path: Path) -> None:
+    # @AC7
+    cache = cache_for(provider(sessions("XAMS", 3)), tmp_path)
+    seed(cache, decision_draft())
+
+    for arguments in ({}, {"id": 1}):
+        (entry,) = (await get_decisions(cache, **arguments)).structured_content[
+            "decisions"
+        ]
+        assert entry["regime"] is None
 
 
 @pytest.mark.anyio
