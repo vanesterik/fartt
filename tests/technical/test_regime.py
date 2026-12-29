@@ -1,13 +1,18 @@
+import math
+from datetime import timedelta
+
 import pytest
 
 from fartt.technical import calculate_indicators, calculate_regime
-from tests.technical.test_indicators import candles
+from tests.technical.test_indicators import START, candles
 
 UP = [100 + 0.05 * i for i in range(300)]
 DOWN = [200 - 0.05 * i for i in range(300)]
 WILD_UP = [close + 2 * (i % 2) for i, close in enumerate(UP)]  # volatility 0.2822
 WILD_DOWN = [close + 4 * (i % 2) for i, close in enumerate(DOWN)]  # volatility 0.3474
 ON_AVERAGE = sum(UP[-200:-1]) / 199  # as the last close, it equals the SMA 200
+# Turns often, both ways, between all three states (18 turns at 0.5).
+WAVE = [100 + 20 * math.sin(i / 40) + 3 * math.sin(i * 1.7) for i in range(600)]
 
 
 @pytest.mark.parametrize(
@@ -102,3 +107,46 @@ def test_a_zero_close_leaves_volatility_out() -> None:
     assert regime.state == "caution"
     assert regime.note is not None
     assert "volatility is undefined" in regime.note
+
+
+@pytest.mark.parametrize(
+    ("closes", "state", "since", "previous"),
+    [
+        ([*UP[:-1], 108.0], "caution", 299, "risk_on"),  # On the last session
+        ([*UP[:-3], 108.0, 108.0, 108.0], "caution", 297, "risk_on"),
+        ([*DOWN[:-1], 191.0], "caution", 299, "risk_off"),
+        (UP, "risk_on", 204, None),  # Since the first that can be judged
+        (UP[:205], "risk_on", 204, None),  # The only one that can be judged
+    ],
+)
+def test_since_is_the_first_session_of_the_current_run(
+    closes: list[float], state: str, since: int, previous: str | None
+) -> None:
+    # @AC6
+    regime = calculate_regime(candles(closes), 0.25)
+
+    assert regime.state == state
+    assert regime.since == START + timedelta(days=since)
+    assert regime.previous_state == previous
+
+
+def test_since_agrees_with_judging_every_session_on_its_own() -> None:
+    # @AC6
+    series = candles(WAVE)
+    states: list[str | None] = []
+    for count in range(205, len(series) + 1):
+        regime = calculate_regime(series[:count], 0.5)
+        states.append(regime.state)
+        start = len(states) - 1
+        while start > 0 and states[start - 1] == regime.state:
+            start -= 1
+        assert regime.since == series[204 + start].date
+        assert regime.previous_state == (states[start - 1] if start else None)
+    assert set(states) == {"risk_on", "caution", "risk_off"}
+
+
+def test_without_a_state_there_is_no_since() -> None:
+    # @AC6
+    regime = calculate_regime(candles(UP[:204]), 0.25)
+
+    assert (regime.state, regime.since, regime.previous_state) == (None, None, None)
