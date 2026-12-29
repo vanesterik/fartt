@@ -333,12 +333,13 @@ def test_the_view_weighs_the_market_too() -> None:
 CHECKIN = checkin_prompt()
 
 
-def test_the_checkin_calls_portfolio_scores_and_performance_in_order() -> None:
-    # @AC5
+def test_the_checkin_calls_its_tools_in_order() -> None:
+    # @AC5 @AC7
     assert [step.tool for step in CHECKIN_STEPS] == [
         "get_portfolio",
         "score_decisions",
         "get_performance",
+        "get_market_regime",
     ]
     positions = [CHECKIN.index(f"`{step.tool}()`") for step in CHECKIN_STEPS]
     assert positions == sorted(positions)
@@ -357,6 +358,7 @@ def test_the_checkin_report_sections_are_named_in_order() -> None:
     assert CHECKIN_SECTIONS == (
         "Settled",
         "Portfolio",
+        "Market regime",
         "Open positions",
         "Waiting plans",
         "New scores",
@@ -389,6 +391,33 @@ def test_the_checkin_makes_no_calls_or_plans() -> None:
 
 def test_checkin_tools_names_every_tool_the_checkin_uses() -> None:
     # @AC7
-    assert checkin_tools() == {"get_portfolio", "score_decisions", "get_performance"}
+    assert checkin_tools() == {
+        "get_portfolio",
+        "score_decisions",
+        "get_performance",
+        "get_market_regime",
+    }
     for tool in checkin_tools():
         assert tool in CHECKIN
+
+
+def test_the_checkin_reports_each_market_changed_or_unchanged() -> None:
+    # @AC7
+    report = CHECKIN[CHECKIN.index("## Report") :]
+    start = report.index("**Market regime**")
+    text = report[start : report.index("**Open positions**")]
+    assert "one line per market" in text
+    assert "changed when `since` equals `based_on`" in text
+    assert "US: changed to caution on 28 Dec, was risk-on" in text
+    assert "Europe: unchanged, risk-on since 3 Nov" in text
+
+
+def test_the_checkin_reports_a_stale_or_unjudged_market_as_such() -> None:
+    # @AC7
+    report = CHECKIN[CHECKIN.index("## Report") :]
+    assert "as of its `based_on`, with the `warning`" in report
+    assert "a null `state` is reported as not judged, with the `note`" in report
+
+
+def test_a_market_that_turned_risk_off_leads_to_no_call() -> None:
+    assert "also when a market turned risk-off" in CHECKIN
