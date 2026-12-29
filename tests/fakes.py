@@ -26,7 +26,9 @@ from fartt.journal import (
     Signal,
 )
 from fartt.market_config import MARKET_FILE, load_market_config
+from fartt.market_regime import RegimeStamp
 from fartt.risk_config import RISK_FILE, load_risk_config
+from fartt.technical import MovingAverage, Volatility
 from fartt.trade_plan import LegCosts, TradePlan, calculate_plan
 
 # The checked-in risk config, which every server under test is built on.
@@ -102,6 +104,26 @@ class FakeProvider:
 def stock_candle(day: date, close: float = 100.0, volume: float = 1000.0) -> Candle:
     """A daily candle for `day` around `close`."""
     return Candle(day, close - 0.5, close + 1.0, close - 1.0, close, volume)
+
+
+def regime_stamp(**changes: Any) -> RegimeStamp:
+    """Europe, risk-off as of 2026-10-29, with `changes`."""
+    fields: dict[str, Any] = {
+        "market": "europe",
+        "high_volatility": 0.25,
+        "state": "risk_off",
+        "ticker": "IMEU.AS",
+        "name": "iShares Core MSCI Europe UCITS ETF",
+        "currency": "EUR",
+        "based_on": date(2026, 10, 29),
+        "close": 85.05,
+        "sma_200": MovingAverage(
+            value=90.0, price_vs="below", distance=-0.055, slope="falling", days=12
+        ),
+        "volatility": Volatility(value=0.18, high=False),
+        "is_current": True,
+    }
+    return RegimeStamp(**(fields | changes))
 
 
 def decision_draft(**changes: Any) -> DecisionDraft:
