@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Protocol
 
-from fartt.data.types import History, Listing, Quote
+from fartt.data.types import Fundamentals, History, Listing, Quote
 
 
 class UnknownTicker(Exception):
@@ -13,6 +13,14 @@ class ProviderUnavailable(Exception):
     The provider couldn't answer: a network failure, a rate limit or an
     unexpected response. Callers outside the data layer catch this instead
     of a library's own exceptions.
+
+    """
+
+
+class NoStatements(Exception):
+    """
+    The provider lists the ticker but has no financial statements for it: a
+    fund, an index.
 
     """
 
@@ -51,3 +59,11 @@ class DataProvider(Protocol):
         ...
 
     def quote(self, ticker: str) -> Quote: ...
+
+    def fundamentals(self, ticker: str) -> Fundamentals:
+        """
+        Return the company's financial statements and summary. Raises
+        `NoStatements` for a listed ticker that has none.
+
+        """
+        ...

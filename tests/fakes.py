@@ -3,9 +3,14 @@ from pathlib import Path
 from typing import Any
 
 from fartt.data import (
+    BalanceSheet,
     Candle,
+    CashFlowStatement,
+    Fundamentals,
     History,
+    IncomeStatement,
     Listing,
+    NoStatements,
     ProviderUnavailable,
     Quote,
     UnknownTicker,
@@ -65,6 +70,8 @@ class FakeProvider:
         self.unreachable: set[str] = set()  # Tickers it can't answer for alone
         self.fail_on_full_history = False
         self.history_calls: list[tuple[str, date | None]] = []
+        self.statements: dict[str, Fundamentals] = {}
+        self.fundamentals_calls: list[str] = []
 
     def listing(self, ticker: str) -> Listing:
         ticker = normalise_ticker(ticker)
@@ -93,6 +100,14 @@ class FakeProvider:
         ticker = normalise_ticker(ticker)
         self._check(ticker)
         return self.quotes[ticker]
+
+    def fundamentals(self, ticker: str) -> Fundamentals:
+        ticker = normalise_ticker(ticker)
+        self._check(ticker)
+        self.fundamentals_calls.append(ticker)
+        if ticker not in self.statements:
+            raise NoStatements(f"Fake provider has no statements for '{ticker}'")
+        return self.statements[ticker]
 
     def _check(self, ticker: str) -> None:
         if not self.reachable or ticker in self.unreachable:
@@ -278,3 +293,107 @@ def plan_score_line(decision_id: int, **changes: Any) -> PlanScore:
         "holding_sessions": 2,
     }
     return PlanScore(**(fields | changes))
+
+
+MILLION = 1_000_000.0
+_YEARS = tuple(date(year, 12, 31) for year in (2022, 2023, 2024, 2025))
+_TTM = date(2026, 9, 30)
+# The example company, in millions: the four fiscal years and the trailing year.
+_INCOME: dict[str, tuple[list[float | None], float | None]] = {
+    "revenue": ([1000, 1200, 1320, 1500], 1600),
+    "gross_profit": ([500, 600, 660, 750], 832),
+    "operating_income": ([250, 300, 330, 390], 432),
+    "ebit": ([260, 310, 340, 400], 440),
+    "ebitda": ([300, 350, 380, 450], 500),
+    "interest_expense": ([20, 20, 20, 40], None),
+    "net_income": ([150, 240, 250, 300], 320),
+}
+_CASH_FLOW: dict[str, tuple[list[float | None], float | None]] = {
+    "operating": ([260, 300, 320, 360], 400),
+    "free": ([180, 200, 220, 270], 288),
+}
+
+
+def _millions(amount: float | None) -> float | None:
+    return None if amount is None else amount * MILLION
+
+
+def income_years(**lines: list[float | None]) -> tuple[IncomeStatement, ...]:
+    """The example's four fiscal years, `lines` (in millions) replacing rows."""
+    rows = {name: years for name, (years, _) in _INCOME.items()} | lines
+    return tuple(
+        IncomeStatement(
+            ends=ends,
+            **{name: _millions(values[i]) for name, values in rows.items()},
+        )
+        for i, ends in enumerate(_YEARS)
+    )
+
+
+def income_ttm(**lines: float | None) -> IncomeStatement:
+    """The example's trailing year, `lines` (in millions) replacing figures."""
+    values = {name: ttm for name, (_, ttm) in _INCOME.items()} | lines
+    return IncomeStatement(
+        ends=_TTM, **{name: _millions(value) for name, value in values.items()}
+    )
+
+
+def cash_flow_years(**lines: list[float | None]) -> tuple[CashFlowStatement, ...]:
+    rows = {name: years for name, (years, _) in _CASH_FLOW.items()} | lines
+    return tuple(
+        CashFlowStatement(
+            ends=ends,
+            **{name: _millions(values[i]) for name, values in rows.items()},
+        )
+        for i, ends in enumerate(_YEARS)
+    )
+
+
+def cash_flow_ttm(**lines: float | None) -> CashFlowStatement:
+    values = {name: ttm for name, (_, ttm) in _CASH_FLOW.items()} | lines
+    return CashFlowStatement(
+        ends=_TTM, **{name: _millions(value) for name, value in values.items()}
+    )
+
+
+def balance_sheet(ends: date = _TTM, **lines: float | None) -> BalanceSheet:
+    values: dict[str, float | None] = {
+        "equity": 1000,
+        "current_assets": 660,
+        "current_liabilities": 440,
+        "total_debt": 250,
+    } | lines
+    return BalanceSheet(
+        ends=ends, **{name: _millions(value) for name, value in values.items()}
+    )
+
+
+def stock_fundamentals(**changes: Any) -> Fundamentals:
+    """The example company as the provider gives it, with `changes`."""
+    fields: dict[str, Any] = {
+        "currency": "EUR",
+        "sector": "technology",
+        "industry": "semiconductors",
+        "market_value": 6400 * MILLION,
+        "price": 100.0,
+        "total_debt": 250 * MILLION,
+        "cash": 150 * MILLION,
+        "income_years": income_years(),
+        "income_ttm": income_ttm(),
+        "cash_flow_years": cash_flow_years(),
+        "cash_flow_ttm": cash_flow_ttm(),
+        "yearly_balance_sheets": (
+            balance_sheet(
+                date(2025, 12, 31),
+                equity=900,
+                current_assets=600,
+                current_liabilities=400,
+                total_debt=240,
+            ),
+        ),
+        "quarterly_balance_sheets": (
+            BalanceSheet(ends=date(2026, 6, 30)),
+            balance_sheet(),
+        ),
+    }
+    return Fundamentals(**(fields | changes))
