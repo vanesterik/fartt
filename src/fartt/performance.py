@@ -22,7 +22,16 @@ from typing import NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from fartt.journal import SIGNALS, Decision, Exit, Fill, PlanScore, Positions, Score
+from fartt.journal import (
+    SIGNALS,
+    Decision,
+    Exit,
+    Fill,
+    PlanScore,
+    Positions,
+    Score,
+    Source,
+)
 from fartt.technical import RegimeState
 
 # How many scored calls a group needs before it reports a rate or average.
@@ -86,8 +95,8 @@ class Group(BaseModel):
 
 class Side(BaseModel):
     """
-    The scored calls on one side of a split: a signal used or not, or a
-    regime's buys or passes.
+    The scored calls on one side of a split: a signal used or not, or the
+    buys or passes of a regime or a source.
 
     """
 
@@ -118,8 +127,8 @@ class SignalPerformance(BaseModel):
     not_used: Side = Field(description="The scored calls that didn't.")
 
 
-class RegimePerformance(BaseModel):
-    """The scored calls made in one market regime, buys and passes apart."""
+class BuyAndPass(BaseModel):
+    """The scored calls in one entry of a split, buys and passes apart."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -134,14 +143,24 @@ class RegimePerformance(BaseModel):
 class Regimes(BaseModel):
     """The scored calls by the regime stamped on each."""
 
-    risk_on: RegimePerformance = Field(description="Recorded in a risk-on market.")
-    caution: RegimePerformance = Field(description="Recorded in a caution market.")
-    risk_off: RegimePerformance = Field(description="Recorded in a risk-off market.")
-    unknown: RegimePerformance = Field(
+    risk_on: BuyAndPass = Field(description="Recorded in a risk-on market.")
+    caution: BuyAndPass = Field(description="Recorded in a caution market.")
+    risk_off: BuyAndPass = Field(description="Recorded in a risk-off market.")
+    unknown: BuyAndPass = Field(
         description=(
             "The scored calls without a state: from before calls were stamped, "
             "or stamped when the index had none."
         )
+    )
+
+
+class Sources(BaseModel):
+    """The scored calls by where the stock came from."""
+
+    screen: BuyAndPass = Field(description="The stock came from the screen's list.")
+    named: BuyAndPass = Field(description="The operator named the stock.")
+    unknown: BuyAndPass = Field(
+        description="The scored calls from before the source was recorded."
     )
 
 
@@ -171,6 +190,7 @@ class Performance(NamedTuple):
     pass_: Group
     signals: list[SignalPerformance]
     regimes: Regimes
+    sources: Sources
     tickers: list[TickerPerformance]
     more_tickers: int  # How many tickers the cap left out.
 
@@ -197,6 +217,11 @@ def calculate_performance(
             risk_off=_regime("risk_off", scored),
             unknown=_regime(None, scored),
         ),
+        sources=Sources(
+            screen=_source("screen", scored),
+            named=_source("named", scored),
+            unknown=_source(None, scored),
+        ),
         tickers=tickers[:MAX_TICKERS],
         more_tickers=max(len(tickers) - MAX_TICKERS, 0),
     )
@@ -210,16 +235,27 @@ def _signal(name: str, calls: Sequence[tuple[Decision, Score]]) -> SignalPerform
 
 def _regime(
     state: RegimeState | None, calls: Sequence[tuple[Decision, Score]]
-) -> RegimePerformance:
+) -> BuyAndPass:
     """The calls stamped `state`; None: without a stamp, or with no state in it."""
     made_in = [
         (d, s)
         for d, s in calls
         if (d.regime.state if d.regime is not None else None) == state
     ]
-    return RegimePerformance(
-        buy=_side([(d, s) for d, s in made_in if d.direction == "buy"]),
-        pass_=_side([(d, s) for d, s in made_in if d.direction == "pass"]),
+    return _buy_and_pass(made_in)
+
+
+def _source(
+    source: Source | None, calls: Sequence[tuple[Decision, Score]]
+) -> BuyAndPass:
+    """The calls recorded with `source`; None: from before it was recorded."""
+    return _buy_and_pass([(d, s) for d, s in calls if d.source == source])
+
+
+def _buy_and_pass(calls: Sequence[tuple[Decision, Score]]) -> BuyAndPass:
+    return BuyAndPass(
+        buy=_side([(d, s) for d, s in calls if d.direction == "buy"]),
+        pass_=_side([(d, s) for d, s in calls if d.direction == "pass"]),
     )
 
 
