@@ -2,7 +2,12 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from fartt.data import UnknownTicker, YFinanceProvider
+from fartt.data import (
+    MarketName,
+    ScreenFilters,
+    UnknownTicker,
+    YFinanceProvider,
+)
 
 
 @pytest.mark.network
@@ -64,3 +69,27 @@ def test_company_events_read_the_fields_yahoo_uses() -> None:
     assert stock.next_earnings is not None or stock.last_earnings is not None
     assert stock.ex_dividend is not None
     assert fund.is_fund
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("market", ["us", "europe"])
+def test_screen_reads_the_fields_yahoo_uses(market: MarketName) -> None:
+    filters = ScreenFilters({"EUR": 2e9, "NOK": 20e9, "USD": 2.5e9}, True, 4, None)
+
+    stocks = YFinanceProvider().screen(market, filters)
+
+    assert len(stocks) > 50
+    assert {"within_limit", "over_limit", "not_judged"} <= {s.debt for s in stocks}
+    complete = [
+        s
+        for s in stocks
+        if None
+        not in (
+            s.price,
+            s.market_cap,
+            s.average_volume_3m,
+            s.average_200d,
+            s.return_1y,
+        )
+    ]
+    assert len(complete) > len(stocks) / 2

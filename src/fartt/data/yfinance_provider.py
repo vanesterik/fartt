@@ -7,9 +7,15 @@ from typing import Any, Protocol
 
 import pandas as pd
 import yfinance
+from yfinance import EquityQuery
 from yfinance.exceptions import YFPricesMissingError, YFTickerMissingError
 
-from fartt.data.provider import NoStatements, ProviderUnavailable, UnknownTicker
+from fartt.data.provider import (
+    NoStatements,
+    ProviderUnavailable,
+    UnknownTicker,
+    UnsupportedExchange,
+)
 from fartt.data.sessions import (
     calendar_for,
     exchange_date,
@@ -26,7 +32,11 @@ from fartt.data.types import (
     History,
     IncomeStatement,
     Listing,
+    MarketName,
     Quote,
+    ScreenedDebt,
+    ScreenedStock,
+    ScreenFilters,
     Sector,
     Split,
 )
@@ -48,6 +58,40 @@ _SECTORS: dict[str, Sector] = {
     "real-estate": "real_estate",
     "communication-services": "communication_services",
 }
+
+# The screener's name of each sector.
+_SCREENER_SECTORS: dict[Sector, str] = {
+    "technology": "Technology",
+    "financials": "Financial Services",
+    "health_care": "Healthcare",
+    "consumer_discretionary": "Consumer Cyclical",
+    "consumer_staples": "Consumer Defensive",
+    "energy": "Energy",
+    "industrials": "Industrials",
+    "materials": "Basic Materials",
+    "utilities": "Utilities",
+    "real_estate": "Real Estate",
+    "communication_services": "Communication Services",
+}
+# Yahoo's codes of each market's exchanges, per currency.
+_EXCHANGES: dict[MarketName, dict[str, tuple[str, ...]]] = {
+    "us": {"USD": ("NMS", "NGM", "NCM", "NYQ", "ASE", "PCX", "BTS")},
+    "europe": {"EUR": ("AMS", "PAR", "BRU", "LIS", "MIL", "ISE"), "NOK": ("OSL",)},
+}
+# Yahoo's industries; insurance brokers are judged on debt.
+_BANKS_AND_INSURERS = (
+    "Banks\u2014Diversified",
+    "Banks\u2014Regional",
+    "Insurance\u2014Diversified",
+    "Insurance\u2014Life",
+    "Insurance\u2014Property & Casualty",
+    "Insurance\u2014Reinsurance",
+    "Insurance\u2014Specialty",
+)
+_PAGE = 250  # Yahoo's maximum
+_STEP = 225  # Pages overlap: Yahoo's order shifts a little between requests
+_NET_DEBT = "netdebtebitda.lasttwelvemonths"
+_EBITDA = "ebitda.lasttwelvemonths"
 
 # Each statement field and the line of Yahoo's it is read from.
 _INCOME_LINES = {
@@ -107,8 +151,8 @@ class YFinanceProvider:
 
     Prices come from `Ticker.history(auto_adjust=False, actions=True)`:
     split-adjusted OHLC, with dividends and splits as separate columns.
-    `ticker_factory` and `clock` are injectable for tests; `clock` returns
-    the current time (UTC) and decides which sessions have closed.
+    `ticker_factory`, `clock` and `screener` are injectable for tests; `clock`
+    returns the current time (UTC) and decides which sessions have closed.
 
     """
 
@@ -116,9 +160,11 @@ class YFinanceProvider:
         self,
         ticker_factory: Callable[[str], YahooTicker] = yfinance.Ticker,
         clock: Callable[[], datetime] = _now,
+        screener: Callable[..., dict[str, Any]] = yfinance.screen,
     ) -> None:
         self._ticker_factory = ticker_factory
         self._clock = clock
+        self._screener = screener
         # yfinance logs most failures and returns an empty frame unless told
         # to raise; this module needs the exception to tell an unknown ticker
         # from an unreachable provider. (The per-call raise_errors is
@@ -279,6 +325,147 @@ class YFinanceProvider:
             # day before.
             ex_dividend=ex_dividend.date() if ex_dividend else None,
         )
+
+    def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
+        # The rows carry no industry and no debt, so each fact is a query of
+        # its own.
+        clauses = _screen_clauses(market, filters)
+        maximum = filters.max_net_debt_to_ebitda
+        everything = self._screened(clauses)
+        banks = self._screened(
+            [*clauses, EquityQuery("is-in", ["industry", *_BANKS_AND_INSURERS])]
+        )
+        # With an EBITDA of zero or less the ratio's sign flips: a negative one
+        # means net debt, a positive one net cash.
+        over = self._screened(
+            [
+                *clauses,
+                _either(
+                    _both(_above(_NET_DEBT, maximum), _above(_EBITDA, 0)),
+                    _both(
+                        EquityQuery("lt", [_NET_DEBT, 0]),
+                        EquityQuery("lte", [_EBITDA, 0]),
+                    ),
+                ),
+            ]
+        )
+        within = self._screened(
+            [
+                *clauses,
+                _either(
+                    EquityQuery("lte", [_NET_DEBT, maximum]),
+                    _both(
+                        _above(_NET_DEBT, maximum),
+                        EquityQuery("lte", [_EBITDA, 0]),
+                    ),
+                ),
+            ]
+        )
+        stocks: list[ScreenedStock] = []
+        # The union, since Yahoo sometimes leaves a stock out of one answer.
+        for symbol, row in (within | over | banks | everything).items():
+            if not _in_universe(symbol):
+                continue
+            debt: ScreenedDebt = (
+                "not_judged"
+                if symbol in banks
+                else "over_limit"
+                if symbol in over
+                else "within_limit"
+                if symbol in within
+                else "unknown"
+            )
+            stocks.append(_screened_stock(symbol, row, debt))
+        return sorted(stocks, key=lambda stock: stock.ticker)
+
+    def _screened(self, clauses: list[EquityQuery]) -> dict[str, dict[str, Any]]:
+        """Every row of one query, by symbol, read page by page."""
+        query = _both(*clauses)
+        rows: dict[str, dict[str, Any]] = {}
+        offset = 0
+        # Not _translate_errors: a 404 here isn't an unknown ticker.
+        try:
+            while True:
+                answer = self._screener(
+                    query,
+                    offset=offset,
+                    size=_PAGE,
+                    sortField="ticker",
+                    sortAsc=True,
+                )
+                quotes, total = answer["quotes"], answer["total"]
+                if not quotes and offset < total:
+                    raise ValueError(f"the answer stopped at {offset} of {total}")
+                rows.update((row["symbol"], row) for row in quotes)
+                if offset + _PAGE >= total:
+                    return rows
+                offset += _STEP
+        except Exception as error:
+            raise ProviderUnavailable(
+                f"Yahoo's screener couldn't answer: {error}"
+            ) from error
+
+
+def _screen_clauses(market: MarketName, filters: ScreenFilters) -> list[EquityQuery]:
+    exchanges = [
+        _both(
+            EquityQuery("eq", ["exchange", *codes])
+            if len(codes) == 1
+            else EquityQuery("is-in", ["exchange", *codes]),
+            EquityQuery("gte", ["intradaymarketcap", filters.min_market_cap[currency]]),
+        )
+        for currency, codes in _EXCHANGES[market].items()
+    ]
+    clauses = [_either(*exchanges)]
+    if filters.require_profit:
+        clauses.append(_above("netincomeis.lasttwelvemonths", 0))
+    if filters.sector is not None:
+        sector = _SCREENER_SECTORS[filters.sector]
+        clauses.append(EquityQuery("eq", ["sector", sector]))
+    return clauses
+
+
+def _above(field: str, value: float) -> EquityQuery:
+    return EquityQuery("gt", [field, value])
+
+
+# EquityQuery refuses an "and" or "or" of one clause, which is that clause.
+def _both(*clauses: EquityQuery) -> EquityQuery:
+    return clauses[0] if len(clauses) == 1 else EquityQuery("and", list(clauses))
+
+
+def _either(*clauses: EquityQuery) -> EquityQuery:
+    return clauses[0] if len(clauses) == 1 else EquityQuery("or", list(clauses))
+
+
+def _in_universe(symbol: str) -> bool:
+    try:
+        calendar_for(normalise_ticker(symbol))
+    except UnknownTicker, UnsupportedExchange:
+        return False
+    return True
+
+
+def _screened_stock(
+    symbol: str, row: dict[str, Any], debt: ScreenedDebt
+) -> ScreenedStock:
+    change = _number(row.get("fiftyTwoWeekChangePercent"))
+    return ScreenedStock(
+        ticker=symbol,
+        name=_text(row.get("longName")),
+        short_name=_text(row.get("shortName")),
+        currency=_text(row.get("currency")),
+        price=_positive(row.get("regularMarketPrice")),
+        market_cap=_positive(row.get("marketCap")),
+        average_volume_3m=_number(row.get("averageDailyVolume3Month")),
+        average_200d=_positive(row.get("twoHundredDayAverage")),
+        return_1y=None if change is None else change / 100,
+        debt=debt,
+    )
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 def _check_listed(ticker: str, info: dict[str, Any]) -> None:
