@@ -6,6 +6,7 @@ from fartt.data import (
     BalanceSheet,
     Candle,
     CashFlowStatement,
+    CompanyEvents,
     Fundamentals,
     History,
     IncomeStatement,
@@ -72,6 +73,7 @@ class FakeProvider:
         self.history_calls: list[tuple[str, date | None]] = []
         self.statements: dict[str, Fundamentals] = {}
         self.fundamentals_calls: list[str] = []
+        self.events: dict[str, CompanyEvents] = {}
 
     def listing(self, ticker: str) -> Listing:
         ticker = normalise_ticker(ticker)
@@ -108,6 +110,11 @@ class FakeProvider:
         if ticker not in self.statements:
             raise NoStatements(f"Fake provider has no statements for '{ticker}'")
         return self.statements[ticker]
+
+    def company_events(self, ticker: str) -> CompanyEvents:
+        ticker = normalise_ticker(ticker)
+        self._check(ticker)
+        return self.events[ticker]
 
     def _check(self, ticker: str) -> None:
         if not self.reachable or ticker in self.unreachable:

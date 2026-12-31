@@ -53,3 +53,14 @@ def test_fundamentals_name_the_lines_yahoo_uses() -> None:
         fundamentals.yearly_balance_sheets[-1],
     ):
         assert None not in last.model_dump().values(), last
+
+
+@pytest.mark.network
+def test_company_events_read_the_fields_yahoo_uses() -> None:
+    stock = YFinanceProvider().company_events("ASML.AS")
+    fund = YFinanceProvider().company_events("IWDA.AS")
+
+    assert not stock.is_fund
+    assert stock.next_earnings is not None or stock.last_earnings is not None
+    assert stock.ex_dividend is not None
+    assert fund.is_fund

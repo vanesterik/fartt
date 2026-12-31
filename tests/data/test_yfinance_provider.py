@@ -13,6 +13,7 @@ from fartt.data import (
     BalanceSheet,
     Candle,
     CashFlowStatement,
+    CompanyEvents,
     Dividend,
     Fundamentals,
     IncomeStatement,
@@ -701,3 +702,87 @@ def test_fundamentals_refuses_another_exchange() -> None:
         provider.fundamentals("VOD.L")
 
     assert requested == []
+
+
+# ASML.AS in Yahoo's summary on 2026-12-31, apart from the ex-dividend date.
+EVENTS_INFO: dict[str, Any] = {
+    "currency": "EUR",
+    "quoteType": "EQUITY",
+    "earningsTimestampStart": 1801044000,  # 2027-01-27 10:00 UTC
+    "isEarningsDateEstimate": False,
+    "earningsTimestamp": 1792000000,  # 2026-10-14 17:46 UTC
+    "exDividendDate": 1802044800,  # 2027-02-08 00:00 UTC
+}
+
+
+def test_company_events_maps_info() -> None:  # @AC1
+    provider, requested = provider_for(FakeTicker(info=EVENTS_INFO))
+
+    assert provider.company_events(" asml.as ") == CompanyEvents(
+        is_fund=False,
+        next_earnings=date(2027, 1, 27),
+        earnings_estimated=False,
+        last_earnings=date(2026, 10, 14),
+        ex_dividend=date(2027, 2, 8),
+    )
+    assert requested == ["ASML.AS"]
+
+
+def test_event_dates_in_new_york() -> None:  # @AC1
+    # 21:30 in New York is the next day in UTC; an ex-dividend date's midnight
+    # UTC is the evening before in New York.
+    evening = datetime(2027, 1, 29, 2, 30, tzinfo=UTC).timestamp()
+    info = EVENTS_INFO | {
+        "earningsTimestampStart": evening,
+        "earningsTimestamp": evening,
+        "isEarningsDateEstimate": True,
+    }
+    provider, _ = provider_for(FakeTicker(info=info))
+
+    events = provider.company_events("AAPL")
+
+    assert events.next_earnings == date(2027, 1, 28)
+    assert events.last_earnings == date(2027, 1, 28)
+    assert events.earnings_estimated is True
+    assert events.ex_dividend == date(2027, 2, 8)
+
+
+@pytest.mark.parametrize("value", [None, "soon", True, float("nan"), 1e20])
+def test_an_unusable_event_date_is_none(value: object) -> None:  # @AC5
+    dates = ("earningsTimestampStart", "earningsTimestamp", "exDividendDate")
+    info = EVENTS_INFO | dict.fromkeys(dates, value)
+    provider, _ = provider_for(FakeTicker(info=info))
+
+    events = provider.company_events("ASML.AS")
+
+    assert events == CompanyEvents(False, None, False, None, None)
+
+
+@pytest.mark.parametrize("quote_type", ["ETF", "MUTUALFUND"])
+def test_a_fund_has_no_event_dates(quote_type: str) -> None:  # @AC5
+    info = {"currency": "EUR", "quoteType": quote_type}
+    provider, _ = provider_for(FakeTicker(info=info))
+
+    assert provider.company_events("IWDA.AS") == CompanyEvents(
+        True, None, False, None, None
+    )
+
+
+def test_company_events_raises_what_the_other_methods_raise() -> None:  # @AC7
+    class Unreachable(FakeTicker):
+        @property
+        def info(self) -> dict[str, Any]:
+            raise YFRateLimitError()
+
+        @info.setter
+        def info(self, value: dict[str, Any]) -> None: ...
+
+    unlisted, _ = provider_for(FakeTicker(info={}))
+    unreachable, _ = provider_for(Unreachable())
+
+    with pytest.raises(UnknownTicker):
+        unlisted.company_events("NOPE")
+    with pytest.raises(ProviderUnavailable):
+        unreachable.company_events("ASML.AS")
+    with pytest.raises(UnsupportedExchange):
+        unlisted.company_events("VOD.L")

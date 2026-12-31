@@ -81,6 +81,21 @@ class Quote(NamedTuple):
     delay_minutes: int | None
 
 
+class CompanyEvents(NamedTuple):
+    """
+    When a company reports and goes ex-dividend; each date is `None` when the
+    provider has none. Earnings dates are in the exchange's time zone.
+
+    """
+
+    is_fund: bool
+    next_earnings: date | None
+    earnings_estimated: bool  # Whether `next_earnings` is an estimate
+    # The last report for some stocks, the next one for others.
+    last_earnings: date | None
+    ex_dividend: date | None  # The next one or the last
+
+
 class _Statement(BaseModel):
     # Pydantic, not a NamedTuple: the statements are nested and cached as JSON.
     # Every figure is None when the provider leaves it out, never 0.

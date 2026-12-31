@@ -1,7 +1,13 @@
 from datetime import date
 from typing import Protocol
 
-from fartt.data.types import Fundamentals, History, Listing, Quote
+from fartt.data.types import (
+    CompanyEvents,
+    Fundamentals,
+    History,
+    Listing,
+    Quote,
+)
 
 
 class UnknownTicker(Exception):
@@ -66,4 +72,8 @@ class DataProvider(Protocol):
         `NoStatements` for a listed ticker that has none.
 
         """
+        ...
+
+    def company_events(self, ticker: str) -> CompanyEvents:
+        """Return the company's earnings and ex-dividend dates."""
         ...
