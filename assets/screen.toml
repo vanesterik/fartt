@@ -1,0 +1,10 @@
+# The thresholds the screen tool holds every stock to. The server reads this
+# file when it starts and refuses to start on a value it can't accept; a change
+# takes effect when the server restarts. Changing one is a deliberate commit by
+# the operator. Every value must be present: the code holds no defaults.
+
+min_market_cap = 2_000_000_000         # EUR
+min_daily_turnover = 5_000_000         # EUR: the 3-month average volume times the price
+require_profit = true                  # net income over the last twelve months above zero
+max_net_debt_to_ebitda = 4             # the line of get_fundamentals' high_debt warning
+require_above_200_day_average = true   # the price above its 200-day average
