@@ -274,6 +274,41 @@ def test_regimes_split_the_scored_calls_by_state_and_direction() -> None:
     )
 
 
+def test_sources_split_the_scored_calls_and_add_up() -> None:
+    # @AC7
+    journal = Journal()
+    for _ in range(10):
+        journal.scored(0.02, source="screen")
+    for _ in range(9):
+        journal.scored(-0.02, direction="pass", source="screen")
+    journal.scored(0.01, source="named")
+    journal.scored(0.01, direction="pass", source="named")
+    journal.scored(0.01)  # From before sources
+    journal.open(source="screen")
+
+    performance = calculate_performance(journal.decisions, journal.scores)
+
+    sources = performance.sources
+    assert sources.screen.buy == Side(
+        calls=10, hit_rate=1.0, average_excess_return=0.02, average_edge=0.02
+    )
+    assert sources.screen.pass_ == Side(
+        calls=9,
+        hit_rate=None,
+        average_excess_return=None,
+        average_edge=None,
+        note="9 scored calls; needs 1 more (minimum 10).",
+    )
+    assert (sources.named.buy.calls, sources.named.pass_.calls) == (1, 1)
+    assert (sources.unknown.buy.calls, sources.unknown.pass_.calls) == (1, 0)
+    entries = (sources.screen, sources.named, sources.unknown)
+    assert (
+        sum(entry.buy.calls + entry.pass_.calls for entry in entries)
+        == performance.overall.calls
+        == 22
+    )
+
+
 def test_a_stale_stamp_counts_under_its_state() -> None:
     # @AC8
     journal = Journal()

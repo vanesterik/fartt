@@ -148,7 +148,7 @@ async def test_an_empty_journal_is_zero_counts_and_a_note(tmp_path: Path) -> Non
         assert content[group]["average_edge"] is None
         assert content[group]["period"] is None
     assert content["tickers"] == []
-    for entry in content["regimes"].values():
+    for entry in [*content["regimes"].values(), *content["sources"].values()]:
         for side in entry.values():
             assert side["calls"] == 0
             assert side["hit_rate"] is None
@@ -258,6 +258,7 @@ async def test_the_largest_result_fits(tmp_path: Path) -> None:
             signals=every_signal if i % 2 else every_signal[:1],
             regime=regime_stamp(state=("risk_on", "caution", "risk_off", None)[i % 4]),
             direction="buy" if i // 4 % 2 else "pass",
+            source=("screen", "named", None)[i % 3],
         )
 
     content = (await get_performance(cache)).structured_content
@@ -292,6 +293,31 @@ async def test_get_performance_splits_the_calls_by_regime(tmp_path: Path) -> Non
     assert regimes["risk_off"]["buy"]["calls"] == 0
     assert regimes["unknown"]["buy"]["calls"] == 1
     assert regimes["unknown"]["buy"]["average_edge"] is None
+
+
+@pytest.mark.anyio
+async def test_get_performance_splits_the_calls_by_source(tmp_path: Path) -> None:
+    # @AC7
+    cache = a_cache(tmp_path)
+    for _ in range(10):
+        scored(cache, -0.02, direction="pass", source="screen")
+    scored(cache, 0.01, source="named")
+    scored(cache, 0.01)
+
+    sources = (await get_performance(cache)).structured_content["sources"]
+
+    assert list(sources) == ["screen", "named", "unknown"]
+    assert sources["screen"]["pass"] == {
+        "calls": 10,
+        "hit_rate": 1.0,
+        "average_excess_return": -0.02,
+        "average_edge": 0.02,
+        "note": None,
+    }
+    assert sources["screen"]["buy"]["calls"] == 0
+    assert sources["named"]["buy"]["calls"] == 1
+    assert sources["named"]["buy"]["average_edge"] is None
+    assert sources["unknown"]["buy"]["calls"] == 1
 
 
 def test_the_instructions_mention_get_performance() -> None:
