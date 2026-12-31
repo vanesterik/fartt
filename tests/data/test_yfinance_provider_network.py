@@ -41,3 +41,15 @@ def test_dividends_are_split_adjusted_like_the_candles() -> None:
     in_2023 = [d.amount for d in history.dividends if d.date.year == 2023]
     assert in_2023
     assert all(amount == pytest.approx(0.004) for amount in in_2023)
+
+
+@pytest.mark.network
+def test_fundamentals_name_the_lines_yahoo_uses() -> None:
+    fundamentals = YFinanceProvider().fundamentals("ASML.AS")
+
+    for last in (
+        fundamentals.income_years[-1],
+        fundamentals.cash_flow_years[-1],
+        fundamentals.yearly_balance_sheets[-1],
+    ):
+        assert None not in last.model_dump().values(), last

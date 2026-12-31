@@ -10,9 +10,14 @@ from yfinance.exceptions import (
 )
 
 from fartt.data import (
+    BalanceSheet,
     Candle,
+    CashFlowStatement,
     Dividend,
+    Fundamentals,
+    IncomeStatement,
     Listing,
+    NoStatements,
     ProviderUnavailable,
     Quote,
     Split,
@@ -61,11 +66,43 @@ class FakeTicker:
         history: pd.DataFrame | None = None,
         info: dict[str, Any] | None = None,
         error: Exception | None = None,
+        **statements: pd.DataFrame | Exception,
     ) -> None:
+        self._statements = statements
         self._history = history if history is not None else frame([])
         self.info = info if info is not None else {}
         self._error = error
         self.calls: list[dict[str, Any]] = []
+
+    def _statement(self, name: str) -> pd.DataFrame:
+        value = self._statements.get(name, pd.DataFrame())
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    @property
+    def income_stmt(self) -> pd.DataFrame:
+        return self._statement("income_stmt")
+
+    @property
+    def ttm_income_stmt(self) -> pd.DataFrame:
+        return self._statement("ttm_income_stmt")
+
+    @property
+    def cash_flow(self) -> pd.DataFrame:
+        return self._statement("cash_flow")
+
+    @property
+    def ttm_cash_flow(self) -> pd.DataFrame:
+        return self._statement("ttm_cash_flow")
+
+    @property
+    def balance_sheet(self) -> pd.DataFrame:
+        return self._statement("balance_sheet")
+
+    @property
+    def quarterly_balance_sheet(self) -> pd.DataFrame:
+        return self._statement("quarterly_balance_sheet")
 
     def history(self, **kwargs: Any) -> pd.DataFrame:
         self.calls.append(kwargs)
@@ -438,3 +475,229 @@ def test_listing_without_a_known_sector_has_none(value: object) -> None:
     provider, _ = provider_for(FakeTicker(info=info))
 
     assert provider.listing("AAPL").sector is None
+
+
+YEARS = ["2025-12-31", "2024-12-31"]  # newest first, as yfinance gives them
+INFO = {
+    "currency": "EUR",
+    "quoteType": "EQUITY",
+    "financialCurrency": "EUR",
+    "sectorKey": "technology",
+    "industryKey": "semiconductors",
+    "marketCap": 6400.0,
+    "regularMarketPrice": 100.0,
+    "totalDebt": 250,
+    "totalCash": 150.0,
+}
+
+
+def statement(rows: dict[str, list[float]], ends: list[str]) -> pd.DataFrame:
+    """A frame as yfinance builds it: lines as index, period ends as columns."""
+    return pd.DataFrame(
+        list(rows.values()),
+        index=list(rows),
+        columns=pd.DatetimeIndex([pd.Timestamp(end) for end in ends]),
+    )
+
+
+def income(ends: list[str], values: list[float]) -> pd.DataFrame:
+    labels = [
+        "Total Revenue",
+        "Gross Profit",
+        "Operating Income",
+        "EBIT",
+        "Normalized EBITDA",
+        "Interest Expense",
+        "Net Income Common Stockholders",
+    ]
+    return statement(
+        {label: [v + i for v in values] for i, label in enumerate(labels)}, ends
+    )
+
+
+def cash(ends: list[str], values: list[float]) -> pd.DataFrame:
+    return statement(
+        {
+            "Operating Cash Flow": values,
+            "Free Cash Flow": [v + 1 for v in values],
+        },
+        ends,
+    )
+
+
+def sheet(ends: list[str], values: list[float]) -> pd.DataFrame:
+    labels = [
+        "Common Stock Equity",
+        "Current Assets",
+        "Current Liabilities",
+        "Total Debt",
+    ]
+    return statement(
+        {label: [v + i for v in values] for i, label in enumerate(labels)}, ends
+    )
+
+
+def statements() -> dict[str, pd.DataFrame]:
+    return {
+        "income_stmt": income(YEARS, [2000.0, 1000.0]),
+        "ttm_income_stmt": income(["2026-09-30"], [3000.0]),
+        "cash_flow": cash(YEARS, [200.0, 100.0]),
+        "ttm_cash_flow": cash(["2026-09-30"], [300.0]),
+        "balance_sheet": sheet(["2025-12-31"], [500.0]),
+        "quarterly_balance_sheet": sheet(["2026-09-30", "2026-06-30"], [700.0, 600.0]),
+    }
+
+
+def an_income(ends: date, base: float) -> IncomeStatement:
+    return IncomeStatement(
+        ends=ends,
+        revenue=base,
+        gross_profit=base + 1,
+        operating_income=base + 2,
+        ebit=base + 3,
+        ebitda=base + 4,
+        interest_expense=base + 5,
+        net_income=base + 6,
+    )
+
+
+def a_cash_flow(ends: date, base: float) -> CashFlowStatement:
+    return CashFlowStatement(ends=ends, operating=base, free=base + 1)
+
+
+def a_sheet(ends: date, base: float) -> BalanceSheet:
+    return BalanceSheet(
+        ends=ends,
+        equity=base,
+        current_assets=base + 1,
+        current_liabilities=base + 2,
+        total_debt=base + 3,
+    )
+
+
+def test_fundamentals_maps_the_statements_oldest_first() -> None:
+    provider, _ = provider_for(FakeTicker(info=INFO, **statements()))
+
+    assert provider.fundamentals(" asml.as ") == Fundamentals(
+        currency="EUR",
+        sector="technology",
+        industry="semiconductors",
+        market_value=6400.0,
+        price=100.0,
+        total_debt=250.0,
+        cash=150.0,
+        income_years=(
+            an_income(date(2024, 12, 31), 1000.0),
+            an_income(date(2025, 12, 31), 2000.0),
+        ),
+        income_ttm=an_income(date(2026, 9, 30), 3000.0),
+        cash_flow_years=(
+            a_cash_flow(date(2024, 12, 31), 100.0),
+            a_cash_flow(date(2025, 12, 31), 200.0),
+        ),
+        cash_flow_ttm=a_cash_flow(date(2026, 9, 30), 300.0),
+        yearly_balance_sheets=(a_sheet(date(2025, 12, 31), 500.0),),
+        quarterly_balance_sheets=(
+            a_sheet(date(2026, 6, 30), 600.0),
+            a_sheet(date(2026, 9, 30), 700.0),
+        ),
+    )
+
+
+def test_a_missing_or_nan_line_is_none() -> None:
+    frames = statements()
+    nan = float("nan")
+    frames["income_stmt"] = statement(
+        {"EBIT": [nan, nan], "Net Income Common Stockholders": [5.0, 4.0]}, YEARS
+    )
+    info = {k: v for k, v in INFO.items() if k != "totalDebt"}
+    provider, _ = provider_for(FakeTicker(info=info, **frames))
+
+    fundamentals = provider.fundamentals("ASML.AS")
+
+    last = fundamentals.income_years[-1]
+    assert (last.operating_income, last.ebit, last.net_income) == (None, None, 5.0)
+    assert fundamentals.total_debt is None
+    provider, _ = provider_for(FakeTicker(info=INFO | {"totalDebt": 0}, **frames))
+    assert provider.fundamentals("ASML.AS").total_debt == 0.0
+
+
+def test_a_column_without_a_mapped_value_is_skipped() -> None:
+    frames = statements()
+    frames["income_stmt"] = statement(
+        {"Total Revenue": [5.0, float("nan")], "Tax Provision": [1.0, 1.0]}, YEARS
+    )
+    provider, _ = provider_for(FakeTicker(info=INFO, **frames))
+
+    years = provider.fundamentals("ASML.AS").income_years
+
+    assert [y.ends for y in years] == [date(2025, 12, 31)]
+
+
+def test_no_trailing_statement_isnt_an_outage() -> None:
+    error = IndexError("positional indexers are out-of-bounds")
+    ticker = FakeTicker(
+        info=INFO,
+        **(statements() | {"ttm_income_stmt": error, "ttm_cash_flow": error}),
+    )
+    provider, _ = provider_for(ticker)
+
+    fundamentals = provider.fundamentals("ASML.AS")
+
+    assert fundamentals.income_ttm is None
+    assert fundamentals.cash_flow_ttm is None
+    assert len(fundamentals.income_years) == 2
+    assert len(fundamentals.cash_flow_years) == 2
+
+
+def test_a_fund_without_statements_raises_no_statements() -> None:
+    error = IndexError("positional indexers are out-of-bounds")
+    ticker = FakeTicker(
+        info={"currency": "USD", "quoteType": "ETF"},
+        ttm_income_stmt=error,
+        ttm_cash_flow=error,
+    )
+    provider, _ = provider_for(ticker)
+
+    with pytest.raises(NoStatements):
+        provider.fundamentals("SPY")
+
+
+class NotFound(Exception):
+    class response:
+        status_code = 404
+
+
+class InfoRaises(FakeTicker):
+    @property
+    def info(self) -> dict[str, Any]:
+        raise NotFound()
+
+    @info.setter
+    def info(self, value: dict[str, Any]) -> None:
+        pass
+
+
+@pytest.mark.parametrize("ticker", [FakeTicker(info={}), InfoRaises()])
+def test_fundamentals_of_an_unknown_ticker(ticker: FakeTicker) -> None:
+    provider, _ = provider_for(ticker)
+
+    with pytest.raises(UnknownTicker):
+        provider.fundamentals("NOPE")
+
+
+def test_an_error_on_a_statement_is_unavailable() -> None:
+    ticker = FakeTicker(info=INFO, income_stmt=YFRateLimitError())
+    provider, _ = provider_for(ticker)
+
+    with pytest.raises(ProviderUnavailable):
+        provider.fundamentals("ASML.AS")
+
+
+def test_fundamentals_refuses_another_exchange() -> None:
+    provider, requested = provider_for(FakeTicker(info=INFO))
+
+    with pytest.raises(UnsupportedExchange):
+        provider.fundamentals("VOD.L")
+
+    assert requested == []

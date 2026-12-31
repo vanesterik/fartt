@@ -1,4 +1,5 @@
 import math
+import numbers
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
@@ -8,7 +9,7 @@ import pandas as pd
 import yfinance
 from yfinance.exceptions import YFPricesMissingError, YFTickerMissingError
 
-from fartt.data.provider import ProviderUnavailable, UnknownTicker
+from fartt.data.provider import NoStatements, ProviderUnavailable, UnknownTicker
 from fartt.data.sessions import (
     calendar_for,
     exchange_date,
@@ -16,9 +17,13 @@ from fartt.data.sessions import (
     normalise_ticker,
 )
 from fartt.data.types import (
+    BalanceSheet,
     Candle,
+    CashFlowStatement,
     Dividend,
+    Fundamentals,
     History,
+    IncomeStatement,
     Listing,
     Quote,
     Sector,
@@ -41,6 +46,24 @@ _SECTORS: dict[str, Sector] = {
     "communication-services": "communication_services",
 }
 
+# Each statement field and the line of Yahoo's it is read from.
+_INCOME_LINES = {
+    "revenue": "Total Revenue",
+    "gross_profit": "Gross Profit",
+    "operating_income": "Operating Income",
+    "ebit": "EBIT",
+    "ebitda": "Normalized EBITDA",
+    "interest_expense": "Interest Expense",
+    "net_income": "Net Income Common Stockholders",
+}
+_CASH_FLOW_LINES = {"operating": "Operating Cash Flow", "free": "Free Cash Flow"}
+_BALANCE_SHEET_LINES = {
+    "equity": "Common Stock Equity",
+    "current_assets": "Current Assets",
+    "current_liabilities": "Current Liabilities",
+    "total_debt": "Total Debt",
+}
+
 
 class YahooTicker(Protocol):
     """The part of `yfinance.Ticker` this module calls."""
@@ -49,6 +72,24 @@ class YahooTicker(Protocol):
     def info(self) -> dict[str, Any]: ...
 
     def history(self, **kwargs: Any) -> pd.DataFrame: ...
+
+    @property
+    def income_stmt(self) -> pd.DataFrame: ...
+
+    @property
+    def ttm_income_stmt(self) -> pd.DataFrame: ...
+
+    @property
+    def cash_flow(self) -> pd.DataFrame: ...
+
+    @property
+    def ttm_cash_flow(self) -> pd.DataFrame: ...
+
+    @property
+    def balance_sheet(self) -> pd.DataFrame: ...
+
+    @property
+    def quarterly_balance_sheet(self) -> pd.DataFrame: ...
 
 
 def _now() -> datetime:
@@ -86,8 +127,7 @@ class YFinanceProvider:
         exchange = calendar_for(ticker)
         with _translate_errors(ticker):
             info = self._ticker_factory(ticker).info
-        if "currency" not in info or "quoteType" not in info:
-            raise UnknownTicker(f"Yahoo doesn't list '{ticker}'")
+        _check_listed(ticker, info)
         name = info.get("longName") or info.get("shortName") or ticker
         return Listing(
             ticker,
@@ -152,6 +192,46 @@ class YFinanceProvider:
             )
         return History(candles, dividends, splits)
 
+    def fundamentals(self, ticker: str) -> Fundamentals:
+        ticker = normalise_ticker(ticker)
+        calendar_for(ticker)
+        with _translate_errors(ticker):
+            source = self._ticker_factory(ticker)
+            info = source.info
+        _check_listed(ticker, info)
+        with _translate_errors(ticker):
+            income_years = _periods(source.income_stmt, _INCOME_LINES)
+            income_ttm = _periods(
+                _trailing(lambda: source.ttm_income_stmt), _INCOME_LINES
+            )
+            cash_years = _periods(source.cash_flow, _CASH_FLOW_LINES)
+            cash_ttm = _periods(
+                _trailing(lambda: source.ttm_cash_flow), _CASH_FLOW_LINES
+            )
+            yearly = _periods(source.balance_sheet, _BALANCE_SHEET_LINES)
+            quarterly = _periods(source.quarterly_balance_sheet, _BALANCE_SHEET_LINES)
+
+        # Outside the block above, which would turn it into ProviderUnavailable.
+        if not any((income_years, income_ttm, cash_years, cash_ttm, yearly, quarterly)):
+            raise NoStatements(f"Yahoo has no financial statements for '{ticker}'")
+        currency = info.get("financialCurrency")
+        industry = info.get("industryKey")
+        return Fundamentals(
+            currency=currency if isinstance(currency, str) else None,
+            sector=_sector(info),
+            industry=industry if isinstance(industry, str) else None,
+            market_value=_positive(info.get("marketCap")),
+            price=_positive(info.get("regularMarketPrice")),
+            total_debt=_number(info.get("totalDebt")),
+            cash=_number(info.get("totalCash")),
+            income_years=tuple(IncomeStatement(**p) for p in income_years),
+            income_ttm=IncomeStatement(**income_ttm[-1]) if income_ttm else None,
+            cash_flow_years=tuple(CashFlowStatement(**p) for p in cash_years),
+            cash_flow_ttm=CashFlowStatement(**cash_ttm[-1]) if cash_ttm else None,
+            yearly_balance_sheets=tuple(BalanceSheet(**p) for p in yearly),
+            quarterly_balance_sheets=tuple(BalanceSheet(**p) for p in quarterly),
+        )
+
     def quote(self, ticker: str) -> Quote:
         ticker = normalise_ticker(ticker)
         calendar_for(ticker)
@@ -173,6 +253,40 @@ class YFinanceProvider:
             time=datetime.fromtimestamp(struck, UTC),
             delay_minutes=delay if isinstance(delay, int) else None,
         )
+
+
+def _check_listed(ticker: str, info: dict[str, Any]) -> None:
+    if "currency" not in info or "quoteType" not in info:
+        raise UnknownTicker(f"Yahoo doesn't list '{ticker}'")
+
+
+def _trailing(read: Callable[[], pd.DataFrame]) -> pd.DataFrame:
+    # yfinance takes the first column of an empty table for a trailing
+    # statement Yahoo doesn't have, so an absent one is an IndexError.
+    try:
+        return read()
+    except IndexError:
+        return pd.DataFrame()
+
+
+def _periods(frame: pd.DataFrame, lines: dict[str, str]) -> list[dict[str, Any]]:
+    # A frame has Yahoo's lines as its index and the period ends as columns. A
+    # column without a single mapped value isn't a period.
+    periods: list[dict[str, Any]] = []
+    for position, ends in enumerate(pd.DatetimeIndex(frame.columns)):
+        column = {str(label): value for label, value in frame.iloc[:, position].items()}
+        figures = {field: _number(column.get(label)) for field, label in lines.items()}
+        if any(value is not None for value in figures.values()):
+            periods.append({"ends": ends.date(), **figures})
+    return sorted(periods, key=lambda period: period["ends"])
+
+
+def _number(value: object) -> float | None:
+    # A missing figure is left out, None or NaN; 0 is a figure.
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 def _first_trade(info: dict[str, Any], exchange: str) -> date | None:
