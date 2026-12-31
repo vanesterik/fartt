@@ -37,9 +37,11 @@ The agent can read the risk limits but not change them. They include at most 2% 
 | 2. Small real positions | The investor places the plans by hand | At least 3 months and 30 closed plans, with a positive excess return after costs |
 | 3. Server-placed orders | The server places each order, with its stop, after approval | Those results hold for 3 more months with real money |
 
+The tools stage 1 waits for are there. When recording starts is the operator's decision.
+
 There's a way out too. If the plans still trail the index after 60 closed plans or 18 months, whichever comes first, the conclusion is to stop picking stocks and buy the ETF.
 
-**Built so far:** market data, technical analysis, the journal and its scoring, the analysis procedure, trade plans with paper trading, the market regime and sector strength, and macro events. **Next:** fundamentals and screening, news, charts, rule validation, Saxo market data and live orders. The [project board](https://github.com/users/vanesterik/projects/3) has the current state, and the [PRD](docs/product/stock-analysis-prd.md) has the full reasoning.
+**Built so far:** market data, technical analysis, the journal and its scoring, the analysis procedure, trade plans with paper trading, the market regime and sector strength, macro events, and fundamentals and earnings dates. **Next:** screening and peer comparison, news, charts, rule validation, Saxo market data and live orders. The [project board](https://github.com/users/vanesterik/projects/3) has the current state, and the [PRD](docs/product/stock-analysis-prd.md) has the full reasoning.
 
 This is a personal research project: not a product, not financial advice, and not a source of signals.
 
@@ -79,7 +81,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 
 ### Good to know
 
-- **Until stage 1 opens, only do practice runs:** add "don't record anything" to the request, so the journal stays empty.
+- **Until you decide to start stage 1, only do practice runs:** add "don't record anything" to the request, so the journal stays empty.
 - **Slash commands** do the same as asking: `/mcp__fartt__analyze_ticker ASML.AS` and `/mcp__fartt__daily_checkin`.
 - **Never delete `assets/journal/`.** It's the record of every call, it can't be rebuilt, and it isn't in git. `assets/stocks/` is only a cache and is safe to delete.
 - **Risk limits and trading costs** are in `assets/risk.toml`. Restart the session after changing them.

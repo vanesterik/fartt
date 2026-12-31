@@ -1693,6 +1693,14 @@ def test_the_instructions_say_to_record_every_call() -> None:
     assert "record_decision" in server_module.INSTRUCTIONS
 
 
+def test_the_instructions_say_how_fundamentals_and_earnings_weigh() -> None:
+    sentences = server_module.INSTRUCTIONS.split(". ")
+    (sentence,) = [s for s in sentences if s.startswith("Weigh both in a call")]
+    assert "fundamentals are evidence for or against it" in sentence
+    assert "earnings inside its horizon are evidence against a buy" in sentence
+    assert "not a ban" in sentence
+
+
 def seed(cache: StockCache, *drafts: DecisionDraft) -> list[Decision]:
     journal = journal_of(cache)
     return [journal.append(draft) for draft in drafts]

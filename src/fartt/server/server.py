@@ -232,6 +232,8 @@ INSTRUCTIONS = (
     "get_events returns when a stock next reports earnings and goes "
     "ex-dividend, and warns when earnings fall inside a call's horizon, where "
     "they can gap the price through a stop. "
+    "Weigh both in a call: fundamentals are evidence for or against it, and "
+    "earnings inside its horizon are evidence against a buy, not a ban. "
     "Record every call, buy or pass, with record_decision when it's made; "
     "entries can't be changed afterwards. The server stamps each call with "
     "the regime of the stock's market at that moment. Before a re-analysis of a "
