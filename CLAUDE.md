@@ -137,7 +137,7 @@ gh project item-add 3 --owner vanesterik --url <issue-url>
 <!-- honeybees:workflow:start -->
 ## Team workflow (honeybees)
 
-This project is built by one developer and Claude: epic -> spec -> plan -> build -> review. Epic, spec and plan are conversations with the developer, in their session: `/honeybees:epic` splits a product research document into an epic whose stories are its sub-issues, `/honeybees:spec` writes a story's spec into the issue body, and `/honeybees:plan` writes its plan into the body of a draft pull request. Build and review each run as their own agent with a **fresh context** (`honeybees:builder`, `honeybees:reviewer`), started one at a time by `/honeybees:build` and `/honeybees:review`. `/honeybees:autopilot` does the same for every story in Plan, top first, and also merges each one, but only through `pipeline.js merge`, which requires an approval on the pull request's head and green CI. The first story that can't get there ends the run. GitHub is the only handoff.
+This project is built by one developer and Claude: epic -> spec -> plan -> build -> review. Epic, spec and plan are conversations with the developer, in their session: `/honeybees:epic` splits a product research document into an epic whose stories are its sub-issues, `/honeybees:spec` writes a story's spec into the issue body, and `/honeybees:plan` writes its plan into the body of a draft pull request. Build and review each run as their own agent with a **fresh context** (`honeybees:builder`, `honeybees:reviewer`), started one at a time by `/honeybees:build` and `/honeybees:review`. `/honeybees:autopilot` does the same for every story in Plan and then in Spec, top first; it has the `honeybees:planner` agent plan the ones in Spec, and also merges each story, but only through `pipeline.js merge`, which requires an approval on the pull request's head and green CI. The first story that can't get there, or whose planner has a question for the developer, ends the run. GitHub is the only handoff.
 
 Testing the running system is not part of a story. The developer runs `/honeybees:test` when they choose (for example at the end of an epic): the `honeybees:tester` agent tests the whole project against the specs of the stories shipped since its last run (`/honeybees:test --all`: of every shipped story), revisits the integration or E2E suite in its own pull request, and files every defect as a new story in Backlog.
 
@@ -148,13 +148,13 @@ GitHub Project columns are the workflow state; IDs live in `.claude/pipeline.jso
 | Column | Meaning | Moved there by |
 | --- | --- | --- |
 | Backlog | A story with a title only, and every open epic | `/honeybees:epic`, or the developer |
-| Spec | Approved spec in the issue body | `/honeybees:spec` once the developer approves the posted version |
-| Plan | Approved plan in the draft PR's body: ready to build | `/honeybees:plan` once the developer approves |
+| Spec | Approved spec in the issue body | `/honeybees:spec` once the developer approves the posted version (a revision waits for that in Backlog) |
+| Plan | Plan in the draft PR's body: ready to build | `/honeybees:plan` once the developer approves, or autopilot's planner |
 | Build | Building, or reworking review findings | the builder when it starts; the reviewer on rejection |
 | Review | PR ready, final code review | the builder when every task is done |
 | Done | Merged; an epic once all its stories are closed | the board's "Item closed" workflow |
 
-The developer's approvals of the spec and of the plan are the human gates. A story autopilot couldn't get to `main` moves from Build to Plan with the `autopilot:stopped` label; moving it to Build is the signal to try again.
+The developer's approval of the spec is the human gate; a plan written with `/honeybees:plan` needs their approval too. A story autopilot couldn't get to `main` moves from Build to Plan with the `autopilot:stopped` label; moving it to Build is the signal to try again. One whose planner has a question stays in Spec with that label, and `/honeybees:plan` answers it.
 
 ### Conventions
 
@@ -162,7 +162,7 @@ The developer's approvals of the spec and of the plan are the human gates. A sto
 - **Branch:** `feature/<issue>-<slug>` (e.g. `feature/42-guest-checkout`), opened by `/honeybees:plan` with an empty `chore: plan #<issue>` commit that the builder drops.
 - **The spec is the issue body, the plan the PR body; neither is a file in the repository.** This overrides any convention that commits specs or plans as files (such as `docs/specs/` and `docs/plans/`), and the file-saving steps of planning skills.
 - **Markers:** the spec starts with `<!-- role:spec v1 -->` (a revision replaces the body with the next version), the plan with `<!-- role:plan -->`. The build result, a rework and the review are PR comments starting with `<!-- role:build -->` or `<!-- role:review -->`, each a single heading line with its counts, then only what needs attention.
-- **The plan's header line** names the builder's model (`haiku` for a small plan, otherwise `sonnet`; rework always `sonnet`) and the pattern skills the builder and the reviewer load.
+- **The plan's header line** names the builder's model (`haiku` for a small plan, otherwise `sonnet`; rework always `sonnet`) and the pattern skills the builder and the reviewer load, and says `**Planned by:** autopilot` when the developer hasn't approved it.
 - **PR body** contains `Closes #<issue>`, in the plan's header line.
 - **Acceptance criteria** are part of the spec, numbered and testable from the outside:
 
