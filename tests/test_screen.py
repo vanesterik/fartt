@@ -22,8 +22,11 @@ def screen(
     europe: list[ScreenedStock] | None = None,
     us: list[ScreenedStock] | None = None,
     thresholds: ScreenThresholds = THRESHOLDS,
+    open_calls: dict[str, int] | None = None,
 ) -> dict[MarketName, MarketScreen]:
-    return calculate_screen({"us": us or [], "europe": europe or []}, thresholds, RATES)
+    return calculate_screen(
+        {"us": us or [], "europe": europe or []}, thresholds, RATES, open_calls or {}
+    )
 
 
 def tickers(market: MarketScreen) -> list[str]:
@@ -68,7 +71,7 @@ def test_amounts_are_compared_in_eur(
     market: MarketName = "europe" if "." in ticker else "us"
     stock = screened_stock(ticker, **changes)
 
-    result = calculate_screen({market: [stock]}, THRESHOLDS, RATES)
+    result = calculate_screen({market: [stock]}, THRESHOLDS, RATES, {})
 
     assert result[market].passed == int(passes)
 
@@ -90,6 +93,7 @@ def test_a_stock_shows_its_figures() -> None:
         "above_200d": 0.25,
         "debt": "within_limit",
         "other_listings": [],
+        "open_call": None,
     }
 
 
@@ -222,3 +226,45 @@ def test_a_stock_without_a_full_name_stands_alone() -> None:
 
     assert result["us"].passed == 2
     assert [s.name for s in result["us"].stocks or []] == ["Nebius Group", "OTHER"]
+
+
+def test_an_open_call_marks_its_stock_and_changes_nothing_else() -> None:
+    # @AC5
+    stocks = [
+        screened_stock("A.AS", return_1y=0.3),
+        screened_stock("B.AS", return_1y=0.2),
+    ]
+
+    before = screen(europe=stocks)["europe"].stocks
+    marked = screen(europe=stocks, open_calls={"A.AS": 14})["europe"].stocks
+
+    assert before is not None and marked is not None
+    assert [s.open_call for s in before] == [None, None]
+    assert [s.open_call for s in marked] == [14, None]
+    assert [s.model_copy(update={"open_call": None}) for s in marked] == before
+
+
+@pytest.mark.parametrize(
+    ("open_calls", "expected"),
+    [
+        ({"A.PA": 7}, 7),
+        ({"A.AS": 3, "A.PA": 7}, 7),
+        ({"A.AS": 9, "A.PA": 7}, 9),
+        ({"Z.AS": 1}, None),
+    ],
+)
+def test_the_newest_open_call_over_all_passing_listings_counts(
+    open_calls: dict[str, int], expected: int | None
+) -> None:
+    # @AC5
+    stocks = [
+        screened_stock("A.AS", name="A", average_volume_3m=2e6),
+        screened_stock("A.PA", name="A"),
+    ]
+
+    listed = screen(europe=stocks, open_calls=open_calls)["europe"].stocks
+
+    assert listed is not None
+    (stock,) = listed
+    assert (stock.ticker, stock.other_listings) == ("A.AS", ["A.PA"])
+    assert stock.open_call == expected
