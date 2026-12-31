@@ -14,6 +14,7 @@ from fartt.stock_cache import StockCache
 from tests.fakes import (
     MARKET_CONFIG,
     RISK_CONFIG,
+    SCREEN_CONFIG,
     FakeProvider,
     buy_plan,
     decision_draft,
@@ -407,7 +408,7 @@ async def test_a_score_written_by_another_run_counts_as_already_scored(
     journal = RacedJournal(journal_of(cache).directory)
 
     async with Client(
-        build_server(cache, journal, RISK_CONFIG, MARKET_CONFIG)
+        build_server(cache, journal, RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG)
     ) as client:
         result = await client.call_tool("score_decisions", {})
 
@@ -659,7 +660,7 @@ async def test_a_plan_score_written_by_another_run_counts_as_already_scored(
     journal = RacedJournal(journal_of(cache).directory)
 
     async with Client(
-        build_server(cache, journal, RISK_CONFIG, MARKET_CONFIG)
+        build_server(cache, journal, RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG)
     ) as client:
         result = await client.call_tool("score_decisions", {})
 

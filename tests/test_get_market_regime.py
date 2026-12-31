@@ -10,7 +10,13 @@ from fartt.market_config import Indices, MarketConfig, RegimeConfig
 from fartt.server import build_server
 from fartt.server import server as server_module
 from fartt.stock_cache import StockCache
-from tests.fakes import MARKET_CONFIG, RISK_CONFIG, FakeProvider, stock_candle
+from tests.fakes import (
+    MARKET_CONFIG,
+    RISK_CONFIG,
+    SCREEN_CONFIG,
+    FakeProvider,
+    stock_candle,
+)
 from tests.test_server import (
     AAPL,
     AFTER_CLOSE,
@@ -61,7 +67,7 @@ async def call(
     arguments: dict[str, Any] | None = None,
     config: MarketConfig = MARKET_CONFIG,
 ) -> Any:
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, config)
+    server = build_server(cache, journal_of(cache), RISK_CONFIG, config, SCREEN_CONFIG)
     async with Client(server) as client:
         return await client.call_tool(tool, arguments or {})
 
@@ -296,7 +302,9 @@ async def test_the_config_decides_indices_and_threshold(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_it_is_read_only_without_arguments(tmp_path: Path) -> None:
     cache = cache_for(provider(), tmp_path)
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+    server = build_server(
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+    )
     async with Client(server) as client:
         tools = (await client.list_tools()).tools
 

@@ -10,7 +10,7 @@ from mcp import Client
 from fartt.data import CompanyEvents
 from fartt.server import build_server
 from fartt.server import server as server_module
-from tests.fakes import MARKET_CONFIG, RISK_CONFIG, FakeProvider
+from tests.fakes import MARKET_CONFIG, RISK_CONFIG, SCREEN_CONFIG, FakeProvider
 from tests.test_server import cache_for, call, journal_of, provider, sessions
 
 ASML_EVENTS = CompanyEvents(
@@ -115,7 +115,9 @@ async def test_an_unreachable_provider_is_an_error(tmp_path: Path) -> None:  # @
 @pytest.mark.anyio
 async def test_it_is_read_only_and_in_the_instructions(tmp_path: Path) -> None:
     cache = cache_for(fake_provider(), tmp_path)
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+    server = build_server(
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+    )
     async with Client(server) as client:
         tools = (await client.list_tools()).tools
     tool = next(t for t in tools if t.name == "get_events")

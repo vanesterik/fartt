@@ -37,12 +37,17 @@ from fartt.journal import (
 from fartt.market_config import MARKET_FILE, load_market_config
 from fartt.market_regime import RegimeStamp
 from fartt.risk_config import RISK_FILE, load_risk_config
+from fartt.screen_config import SCREEN_FILE, load_screen_config
 from fartt.technical import MovingAverage, Volatility
 from fartt.trade_plan import LegCosts, TradePlan, calculate_plan
 
 # The checked-in risk config, which every server under test is built on.
 RISK_CONFIG = load_risk_config(
     Path(__file__).resolve().parents[1] / "assets" / RISK_FILE
+)
+# The checked-in screen config, likewise.
+SCREEN_CONFIG = load_screen_config(
+    Path(__file__).resolve().parents[1] / "assets" / SCREEN_FILE
 )
 # The checked-in market config, likewise.
 MARKET_CONFIG = load_market_config(

@@ -13,6 +13,7 @@ from fartt.stock_cache import StockCache
 from tests.fakes import (
     MARKET_CONFIG,
     RISK_CONFIG,
+    SCREEN_CONFIG,
     FakeProvider,
     buy_plan,
     decision_draft,
@@ -617,7 +618,9 @@ async def test_plan_trade_settles_first_so_it_is_not_read_only(
 ) -> None:
     cache = cache_for(provider(), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = (await client.list_tools()).tools
     (tool,) = [t for t in tools if t.name == "plan_trade"]

@@ -35,6 +35,7 @@ from fartt.procedure import (
     procedure_tools,
 )
 from fartt.risk_config import RISK_FILE, Costs, ExchangeCosts, Limits, RiskConfig
+from fartt.screen_config import SCREEN_FILE, ScreenConfig
 from fartt.server import build_server
 from fartt.server import server as server_module
 from fartt.stock_cache import StockCache
@@ -42,6 +43,7 @@ from fartt.trade_plan import LegCosts, TradePlan, calculate_plan
 from tests.fakes import (
     MARKET_CONFIG,
     RISK_CONFIG,
+    SCREEN_CONFIG,
     FakeProvider,
     decision_draft,
     decision_score,
@@ -100,7 +102,9 @@ async def call(
     cache: StockCache, arguments: dict[str, Any], tool: str = "get_candles"
 ) -> Any:
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         return await client.call_tool(tool, arguments)
 
@@ -320,7 +324,9 @@ async def test_an_unwritable_cache_is_a_tool_error_for_the_operator(
 async def test_the_tools_are_listed(tmp_path: Path) -> None:
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = (await client.list_tools()).tools
 
@@ -545,7 +551,9 @@ async def test_get_quote_of_a_listed_ticker_without_history(tmp_path: Path) -> N
 async def test_the_volume_ratio_says_it_is_not_normalised(tmp_path: Path) -> None:
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
 
@@ -929,6 +937,7 @@ class FakeServer:
         journal: Journal,
         risk_config: RiskConfig,
         market_config: MarketConfig,
+        screen_config: ScreenConfig,
         events_file: Path,
     ) -> None:
         self.events_file = events_file
@@ -936,6 +945,7 @@ class FakeServer:
         self.journal = journal
         self.risk_config = risk_config
         self.market_config = market_config
+        self.screen_config = screen_config
         self.ran = False
         self.provider_kwargs: dict[str, Any] = {}
 
@@ -949,11 +959,12 @@ def run_main(
     *,
     read_risk_config: bool = False,
     read_market_config: bool = False,
+    read_screen_config: bool = False,
 ) -> FakeServer:
     """
-    Run `main()` on a fake server and provider. Without `read_risk_config`
-    or `read_market_config` the checked-in config stands in for the assets
-    folder's, so these tests can point the folder anywhere.
+    Run `main()` on a fake server and provider. Without `read_risk_config`,
+    `read_market_config` or `read_screen_config` the checked-in config stands
+    in for the assets folder's, so these tests can point the folder anywhere.
     """
     built: list[FakeServer] = []
 
@@ -962,10 +973,18 @@ def run_main(
         journal: Journal,
         risk_config: RiskConfig,
         market_config: MarketConfig,
+        screen_config: ScreenConfig,
         events_file: Path,
     ) -> FakeServer:
         built.append(
-            FakeServer(cache, journal, risk_config, market_config, events_file)
+            FakeServer(
+                cache,
+                journal,
+                risk_config,
+                market_config,
+                screen_config,
+                events_file,
+            )
         )
         return built[-1]
 
@@ -975,6 +994,10 @@ def run_main(
     if not read_market_config:
         monkeypatch.setattr(
             server_module, "load_market_config", lambda _: MARKET_CONFIG
+        )
+    if not read_screen_config:
+        monkeypatch.setattr(
+            server_module, "load_screen_config", lambda _: SCREEN_CONFIG
         )
     providers: list[Any] = []
 
@@ -1114,6 +1137,63 @@ def test_main_stops_on_a_market_config_it_cant_accept(
     assert capsys.readouterr().out == ""
 
 
+def test_main_reads_the_screen_config_from_the_assets_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # @AC6
+    text = (ROOT / "assets" / SCREEN_FILE).read_text()
+    (tmp_path / SCREEN_FILE).write_text(
+        text.replace("min_market_cap = 2_000_000_000", "min_market_cap = 5_000_000_000")
+    )
+    monkeypatch.setenv(server_module.ASSETS_DIR_ENV, str(tmp_path))
+
+    server = run_main(monkeypatch, read_screen_config=True)
+
+    assert server.screen_config.thresholds.min_market_cap == 5e9
+    assert server.screen_config.source == (tmp_path / SCREEN_FILE).resolve()
+
+
+def test_main_stops_on_a_missing_screen_config(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # @AC6
+    monkeypatch.setenv(server_module.ASSETS_DIR_ENV, str(tmp_path))
+
+    with pytest.raises(SystemExit) as raised:
+        run_main(monkeypatch, read_screen_config=True)
+
+    message = str(raised.value.code)
+    assert str(tmp_path / SCREEN_FILE) in message
+    assert "copy the repository's assets/screen.toml" in message
+    assert capsys.readouterr().out == ""
+
+
+def test_main_stops_on_a_screen_config_it_cant_accept(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # @AC6
+    text = (ROOT / "assets" / SCREEN_FILE).read_text()
+    (tmp_path / SCREEN_FILE).write_text(
+        text.replace("min_market_cap = 2_000_000_000", "min_market_cap = -1").replace(
+            "max_net_debt_to_ebitda = 4", "max_net_debt_to_ebitda = 0"
+        )
+    )
+    monkeypatch.setenv(server_module.ASSETS_DIR_ENV, str(tmp_path))
+
+    with pytest.raises(SystemExit) as raised:
+        run_main(monkeypatch, read_screen_config=True)
+
+    message = str(raised.value.code)
+    assert str(tmp_path / SCREEN_FILE) in message
+    assert "min_market_cap = -1" in message
+    assert "max_net_debt_to_ebitda = 0" in message
+    assert capsys.readouterr().out == ""
+
+
 def test_main_uses_the_repository_assets_by_default(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -1147,7 +1227,9 @@ def test_the_instructions_say_an_event_isnt_evidence() -> None:
 async def test_get_macro_events_is_read_only_and_closed_world(tmp_path: Path) -> None:
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = (await client.list_tools()).tools
 
@@ -1539,7 +1621,9 @@ async def test_an_invalid_value_error_says_what_is_allowed(
 async def test_the_valid_names_are_in_the_input_schema(tmp_path: Path) -> None:
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = (await client.list_tools()).tools
 
@@ -2226,7 +2310,9 @@ async def test_a_ticker_without_history_or_first_trade_date(
 async def test_the_analyze_ticker_prompt_is_listed(tmp_path: Path) -> None:
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         prompts = (await client.list_prompts()).prompts
 
@@ -2246,7 +2332,9 @@ async def test_analyze_ticker_returns_the_procedure_for_the_normalised_ticker(
     fake.reachable = False
     cache = cache_for(fake, tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         result = await client.get_prompt("analyze_ticker", {"ticker": " asml.as "})
 
@@ -2265,7 +2353,9 @@ async def test_analyze_ticker_refuses_what_isnt_a_stock_in_the_universe(
     fake = provider([])
     cache = cache_for(fake, tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         with pytest.raises(MCPError) as raised:
             await client.get_prompt("analyze_ticker", {"ticker": ticker})
@@ -2284,7 +2374,9 @@ async def test_get_analysis_procedure_is_read_only_with_one_ticker_argument(
 ) -> None:
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = (await client.list_tools()).tools
 
@@ -2311,7 +2403,9 @@ async def test_get_analysis_procedure_returns_the_prompts_text(
     fake.reachable = False
     cache = cache_for(fake, tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         result = await client.call_tool("get_analysis_procedure", {"ticker": ticker})
         prompt = await client.get_prompt("analyze_ticker", {"ticker": ticker})
@@ -2334,7 +2428,9 @@ async def test_get_analysis_procedure_refuses_as_the_prompt_does(
     fake = provider([])
     cache = cache_for(fake, tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         result = await client.call_tool("get_analysis_procedure", {"ticker": ticker})
         with pytest.raises(MCPError) as raised:
@@ -2353,7 +2449,9 @@ async def test_every_tool_either_procedure_names_is_registered(tmp_path: Path) -
     # @AC7
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = {tool.name for tool in (await client.list_tools()).tools}
 
@@ -2366,7 +2464,9 @@ async def test_the_daily_checkin_prompt_takes_no_arguments(tmp_path: Path) -> No
     # @AC5
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         prompts = (await client.list_prompts()).prompts
 
@@ -2382,7 +2482,9 @@ async def test_get_checkin_procedure_is_read_only_without_arguments(
     # @AC5
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = (await client.list_tools()).tools
 
@@ -2403,7 +2505,9 @@ async def test_the_checkin_prompt_and_tool_return_the_same_procedure(
     fake.reachable = False
     cache = cache_for(fake, tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         result = await client.call_tool("get_checkin_procedure", {})
         prompt = await client.get_prompt("daily_checkin", {})
@@ -2421,7 +2525,9 @@ async def test_the_checkin_prompt_and_tool_return_the_same_procedure(
 async def test_get_risk_config_is_read_only_without_arguments(tmp_path: Path) -> None:
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = (await client.list_tools()).tools
 
@@ -2440,7 +2546,9 @@ async def test_get_risk_config_returns_the_file_as_read(tmp_path: Path) -> None:
     fake.reachable = False
     cache = cache_for(fake, tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         result = await client.call_tool("get_risk_config", {})
 
@@ -2498,7 +2606,9 @@ async def test_get_risk_config_returns_the_file_as_read(tmp_path: Path) -> None:
 async def test_no_other_tool_takes_a_limit_or_a_cost(tmp_path: Path) -> None:
     cache = cache_for(provider([]), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = (await client.list_tools()).tools
 
