@@ -24,7 +24,14 @@ from datetime import date
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import ValidationError
 
-from fartt.data import Fundamentals, History, Listing, ProviderUnavailable, Quote
+from fartt.data import (
+    CompanyEvents,
+    Fundamentals,
+    History,
+    Listing,
+    ProviderUnavailable,
+    Quote,
+)
 from fartt.journal import Journal, Reset
 from fartt.risk_config import RISK_FILE, RiskConfig, RiskConfigError, load_risk_config
 from fartt.server.server import (
@@ -53,6 +60,9 @@ class _Offline:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 
     def fundamentals(self, ticker: str) -> Fundamentals:
+        raise ProviderUnavailable("The kill switch reset uses cached data only")
+
+    def company_events(self, ticker: str) -> CompanyEvents:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 
 

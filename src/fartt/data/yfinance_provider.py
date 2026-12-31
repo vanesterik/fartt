@@ -20,6 +20,7 @@ from fartt.data.types import (
     BalanceSheet,
     Candle,
     CashFlowStatement,
+    CompanyEvents,
     Dividend,
     Fundamentals,
     History,
@@ -31,6 +32,8 @@ from fartt.data.types import (
 )
 
 _PRICES = ("Open", "High", "Low", "Close")
+# Yahoo's `quoteType`s that are funds, which don't report earnings.
+_FUNDS = ("ETF", "MUTUALFUND")
 # Yahoo's `sectorKey` for each sector.
 _SECTORS: dict[str, Sector] = {
     "technology": "technology",
@@ -254,6 +257,29 @@ class YFinanceProvider:
             delay_minutes=delay if isinstance(delay, int) else None,
         )
 
+    def company_events(self, ticker: str) -> CompanyEvents:
+        ticker = normalise_ticker(ticker)
+        exchange = calendar_for(ticker)
+        with _translate_errors(ticker):
+            info = self._ticker_factory(ticker).info
+        _check_listed(ticker, info)
+        next_earnings = _moment(info.get("earningsTimestampStart"))
+        last_earnings = _moment(info.get("earningsTimestamp"))
+        ex_dividend = _moment(info.get("exDividendDate"))
+        return CompanyEvents(
+            is_fund=info["quoteType"] in _FUNDS,
+            next_earnings=(
+                exchange_date(exchange, next_earnings) if next_earnings else None
+            ),
+            earnings_estimated=info.get("isEarningsDateEstimate") is True,
+            last_earnings=(
+                exchange_date(exchange, last_earnings) if last_earnings else None
+            ),
+            # In UTC: Yahoo gives it as midnight UTC, which in New York is the
+            # day before.
+            ex_dividend=ex_dividend.date() if ex_dividend else None,
+        )
+
 
 def _check_listed(ticker: str, info: dict[str, Any]) -> None:
     if "currency" not in info or "quoteType" not in info:
@@ -293,11 +319,16 @@ def _first_trade(info: dict[str, Any], exchange: str) -> date | None:
     # Yahoo's milliseconds mark the first session's open, so the exchange's
     # own time zone gives its date; in UTC a listing far east of it would
     # land on the day before.
-    value = info.get("firstTradeDateMilliseconds")
+    moment = _moment(info.get("firstTradeDateMilliseconds"), per_second=1000)
+    return exchange_date(exchange, moment) if moment else None
+
+
+def _moment(value: object, per_second: int = 1) -> datetime | None:
+    # Yahoo's timestamp as a moment, None for anything that isn't a time.
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     try:
-        return exchange_date(exchange, datetime.fromtimestamp(value / 1000, UTC))
+        return datetime.fromtimestamp(value / per_second, UTC)
     except OverflowError, OSError, ValueError:
         return None
 
