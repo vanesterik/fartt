@@ -125,7 +125,7 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | F | `get_market_regime()` | US and Europe: risk-on, caution or risk-off, from an index against its 200-day average and its volatility, and since when |
 | F | `get_sector_strength(ticker)` | The sectors of the stock's market ranked by their return against its index, with the stock beside its sector |
 | F | `get_macro_events(ticker)` | Rate decisions and US figures scheduled in a new order's entry window, from the operator's list |
-| G | `get_fundamentals(ticker)` | Margins, debt, growth, valuation ratios, with source and age |
+| G | `get_fundamentals(ticker)` | Margins, debt, growth and valuation ratios from the financial statements, with source and age, and named warning signs (falling profit or revenue, cheap on a falling business, a loss, negative free cash flow, profit without cash, high debt, thin interest cover, negative equity) |
 | G | `compare_peers(ticker)` | Valuation against the sector and the stock's own history |
 | G | `screen(criteria)` | A short list from the universe, with why each ticker passed |
 | G | `get_events(ticker)` | Earnings and dividend dates |
