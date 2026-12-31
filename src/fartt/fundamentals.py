@@ -8,11 +8,15 @@ The current period is the trailing twelve months, judged per statement: used
 only when it ends on or after the last fiscal year and holds net income (or
 free cash flow), else the last fiscal year. Equity and the current assets and
 liabilities come from the newest balance sheet that reports equity; debt and
-cash from the provider's summary. Pure functions, no I/O.
+cash from the provider's summary.
+
+The warning signs follow fixed rules on the figures the answer shows; they're
+listed, never added up to a verdict, and a rule that can't be judged gives no
+sign. Pure functions, no I/O.
 
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal, NamedTuple
@@ -33,8 +37,30 @@ from fartt.scoring import RATE_DECIMALS
 Kind = Literal["bank", "insurer", "other"]
 Basis = Literal["ttm", "fiscal_year"]
 
+SignName = Literal[
+    "falling_profit",
+    "falling_revenue",
+    "cheap_on_falling_business",
+    "loss",
+    "negative_free_cash_flow",
+    "profit_without_cash",
+    "high_debt",
+    "thin_interest_cover",
+    "negative_equity",
+]
+
 MAX_YEARS = 4
 RATIO_DECIMALS = 4
+
+# The warning signs' thresholds: choices, not shown to predict returns.
+LOW_PE = 12  # A P/E below this is low
+HIGH_DEBT = 4  # Net debt above this many times EBITDA is high
+THIN_INTEREST_COVER = 2  # EBIT covering interest fewer times than this is thin
+FALLING_YEARS = 2  # Fiscal years in a row that count as falling
+CASH_YEARS = 3  # Fiscal years over which profit is compared with cash
+DEBT_MISMATCH = 2  # The summary's debt against the balance sheet's, either way
+
+_HIGH_DEBT_SECTORS = ("utilities", "real_estate")
 
 NOT_REPORTED = "not reported by Yahoo"
 TOO_FEW_YEARS = "too few fiscal years"
@@ -129,6 +155,11 @@ class MissingFigure(BaseModel):
     reason: str = Field(description="Why it's null")
 
 
+class WarningSign(BaseModel):
+    sign: SignName = Field(description="The rule that holds")
+    detail: str = Field(description="The numbers behind it")
+
+
 @dataclass(frozen=True)
 class FundamentalFigures:
     kind: Kind
@@ -144,6 +175,8 @@ class FundamentalFigures:
     rate_session: date | None
     rate_warning: str | None
     missing: list[MissingFigure]
+    signs: list[WarningSign]
+    note: str | None
 
 
 class _Value(NamedTuple):
@@ -260,6 +293,11 @@ def calculate_fundamentals(
             for row in rows:
                 row.update(dict.fromkeys(fields, _Value(None, BANK_OR_INSURER)))
 
+    # The signs read the blocks, so they never contradict a figure shown, and
+    # what doesn't apply to a bank or insurer is already null there.
+    run = _consecutive_years(income_years)
+    signs = _signs(kind, data, run, cash_years, blocks, sheet, ebitda)
+
     return FundamentalFigures(
         kind=kind,
         years=[
@@ -283,6 +321,8 @@ def calculate_fundamentals(
             for field, value in block.items()
             if value.reason is not None
         ],
+        signs=signs,
+        note=_note(data),
     )
 
 
@@ -411,13 +451,7 @@ def _fiscal_year(ends: date | None) -> StatementPeriod:
 
 
 def _growth(years: Sequence[IncomeStatement]) -> dict[str, _Value]:
-    # The unbroken run of fiscal years up to the last, newest first: a missing
-    # year ends it, so growth never spans a gap.
-    run: list[IncomeStatement] = []
-    for year in reversed(years):
-        if run and round((run[-1].ends - year.ends).days / 365.25) != 1:
-            break
-        run.append(year)
+    run = _consecutive_years(years)
 
     def growth(n: int, line: str, not_positive: str) -> _Value:
         if len(run) <= n:
@@ -438,6 +472,173 @@ def _growth(years: Sequence[IncomeStatement]) -> dict[str, _Value]:
         for line, not_positive in (("revenue", NO_REVENUE), ("net_income", A_LOSS))
         for n in (1, 3)
     }
+
+
+def _consecutive_years(years: Sequence[IncomeStatement]) -> list[IncomeStatement]:
+    """
+    The unbroken run of fiscal years up to the last, newest first: a missing
+    year ends it, so neither growth nor a fall spans a gap.
+
+    """
+    run: list[IncomeStatement] = []
+    for year in reversed(years):
+        if run and round((run[-1].ends - year.ends).days / 365.25) != 1:
+            break
+        run.append(year)
+    return run[:MAX_YEARS]
+
+
+def _falls(run: Sequence[IncomeStatement], line: str) -> list[int]:
+    """
+    The amounts of `line` over the years it fell in a row up to the last,
+    oldest first: one more than the number of falls.
+
+    """
+    amounts: list[int] = []
+    for year in run:
+        value: float | None = getattr(year, line)
+        if value is None or (amounts and round(value) <= amounts[-1]):
+            break
+        amounts.append(round(value))
+    return amounts[::-1]
+
+
+def _money(amount: float) -> str:
+    if abs(amount) >= 1e9:
+        return f"{amount / 1e9:,.1f}bn"
+    if abs(amount) >= 1e6:
+        return f"{amount / 1e6:,.1f}m"
+    return f"{amount:,.0f}"
+
+
+def _in(amount: float, currency: str | None) -> str:
+    return _money(amount) if currency is None else f"{_money(amount)} {currency}"
+
+
+def _signs(
+    kind: Kind,
+    data: Fundamentals,
+    run: Sequence[IncomeStatement],
+    cash_years: Sequence[CashFlowStatement],
+    blocks: Mapping[str, Mapping[str, _Value]],
+    sheet: BalanceSheet | None,
+    ebitda: _Value,
+) -> list[WarningSign]:
+    currency = data.currency
+    signs: list[WarningSign] = []
+
+    def add(sign: SignName, detail: str) -> None:
+        signs.append(WarningSign(sign=sign, detail=detail))
+
+    fallen: list[str] = []
+    falling: tuple[tuple[SignName, str, str], ...] = (
+        ("falling_profit", "net_income", "net income"),
+        ("falling_revenue", "revenue", "revenue"),
+    )
+    for sign, line, name in falling:
+        if sign == "falling_revenue" and kind != "other":
+            continue
+        amounts = _falls(run, line)
+        if len(amounts) > FALLING_YEARS:
+            fallen.append(name)
+            add(
+                sign,
+                f"{name.capitalize()} fell in each of the last {len(amounts) - 1} "
+                f"fiscal years, from {_money(amounts[0])} to "
+                f"{_in(amounts[-1], currency)}.",
+            )
+
+    pe = blocks["valuation"]["pe"].amount
+    if fallen and pe is not None and pe < LOW_PE:
+        add(
+            "cheap_on_falling_business",
+            f"P/E of {pe}, below {LOW_PE}, while {' and '.join(fallen)} fell.",
+        )
+
+    net = blocks["current"]["net_income"].amount
+    if net is not None and net < 0:
+        add("loss", f"Net income of {_in(net, currency)}.")
+    free = blocks["current"]["free_cash_flow"].amount
+    if free is not None and free < 0:
+        add("negative_free_cash_flow", f"Free cash flow of {_in(free, currency)}.")
+
+    if kind == "other":
+        operating = {s.ends: s.operating for s in cash_years}
+        both = [
+            (round(flow), round(year.net_income))
+            for year in run[:CASH_YEARS]
+            if (flow := operating.get(year.ends)) is not None
+            and year.net_income is not None
+        ]
+        if len(both) == CASH_YEARS:
+            flow = sum(pair[0] for pair in both)
+            profit = sum(pair[1] for pair in both)
+            if profit > 0 and flow < profit:
+                add(
+                    "profit_without_cash",
+                    f"Over the last {CASH_YEARS} fiscal years, operating cash flow "
+                    f"of {_money(flow)} against net income of "
+                    f"{_in(profit, currency)}.",
+                )
+
+    _debt_signs(data, blocks, ebitda, add)
+
+    equity = sheet.equity if sheet else None
+    if equity is not None and round(equity) <= 0:
+        add("negative_equity", f"Equity of {_in(round(equity), currency)}.")
+    return signs
+
+
+def _debt_signs(
+    data: Fundamentals,
+    blocks: Mapping[str, Mapping[str, _Value]],
+    ebitda: _Value,
+    add: Callable[[SignName, str], None],
+) -> None:
+    net_debt = blocks["debt"]["net_debt"].amount
+    ratio = blocks["debt"]["net_debt_to_ebitda"]
+    # A net debt above 0 only: net cash is never high debt. EBITDA of 0 or less
+    # leaves no ratio, and any net debt is above 4 times it.
+    if net_debt is not None and net_debt > 0:
+        above = ratio.amount is not None and ratio.amount > HIGH_DEBT
+        if ebitda.amount is not None and (above or ratio.reason == NO_EBITDA):
+            judged = f"above {HIGH_DEBT} times" if above else "which isn't positive"
+            usual = (
+                " High debt is usual in this sector."
+                if data.sector in _HIGH_DEBT_SECTORS
+                else ""
+            )
+            add(
+                "high_debt",
+                f"Net debt of {_money(net_debt)} against EBITDA of "
+                f"{_in(ebitda.amount, data.currency)}, {judged}.{usual}",
+            )
+
+    cover = blocks["debt"]["interest_cover"].amount
+    if cover is not None and cover < THIN_INTEREST_COVER:
+        add(
+            "thin_interest_cover",
+            f"EBIT covers interest {cover} times, below {THIN_INTEREST_COVER}.",
+        )
+
+
+def _note(data: Fundamentals) -> str | None:
+    notes: list[str] = []
+    sheets = [s for s in data.yearly_balance_sheets if s.total_debt is not None]
+    if data.total_debt is not None and sheets:
+        newest = max(sheets, key=lambda s: s.ends)
+        summary, listed = round(data.total_debt), round(newest.total_debt or 0)
+        if summary > listed * DEBT_MISMATCH or summary * DEBT_MISMATCH < listed:
+            notes.append(
+                f"Yahoo's summary gives a debt of {_in(summary, data.currency)}, "
+                f"the balance sheet of {newest.ends.isoformat()} {_money(listed)}: "
+                "treat the debt figures with care."
+            )
+    if data.sector == "real_estate":
+        notes.append(
+            "For a property company, revaluations can distort net income and P/E."
+        )
+    return " ".join(notes) or None
 
 
 def _balance_sheet(data: Fundamentals) -> BalanceSheet | None:

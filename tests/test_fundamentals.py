@@ -434,3 +434,193 @@ def test_a_yearly_sheet_wins_over_a_quarterly_one_of_the_same_date() -> None:
     )
 
     assert figures(data).valuation.pb == 10.0
+
+
+def test_the_example_has_no_signs() -> None:  # @AC5
+    result = figures()
+
+    assert result.signs == []
+    assert result.note is None
+
+
+BANK: dict[str, Any] = {"industry": "banks-diversified"}
+
+
+def with_income(**lines: list[float | None]) -> dict[str, Any]:
+    return {"income_years": income_years(**lines)}
+
+
+def falling_profit() -> dict[str, Any]:
+    return with_income(net_income=[150, 300, 280, 260])
+
+
+def falling_revenue() -> dict[str, Any]:
+    return with_income(revenue=[1000, 1500, 1400, 1300])
+
+
+def operating(*amounts: float | None) -> dict[str, Any]:
+    return {"cash_flow_years": cash_flow_years(operating=list(amounts))}
+
+
+def debt(total: float, ebitda: float | None = 500) -> dict[str, Any]:
+    return {"total_debt": total * MILLION, "income_ttm": income_ttm(ebitda=ebitda)}
+
+
+def interest(amount: float | None) -> dict[str, Any]:
+    return with_income(interest_expense=[20, 20, 20, amount])
+
+
+def equity(amount: float) -> dict[str, Any]:
+    return {"quarterly_balance_sheets": (balance_sheet(equity=amount),)}
+
+
+@pytest.mark.parametrize(
+    ("sign", "changes", "close", "appears"),
+    [
+        ("falling_profit", falling_profit(), 125, True),
+        ("falling_profit", with_income(net_income=[150, 300, 280, 280]), 125, False),
+        ("falling_profit", with_income(net_income=[150, 200, 280, 260]), 125, False),
+        ("falling_profit", with_income(net_income=[150, None, 280, 260]), 125, False),
+        ("falling_revenue", falling_revenue(), 125, True),
+        (
+            "falling_revenue",
+            with_income(revenue=[1000, 1500, 1300, 1300]),
+            125,
+            False,
+        ),
+        ("falling_revenue", falling_revenue() | BANK, 125, False),
+        ("cheap_on_falling_business", falling_profit(), 59.9, True),
+        ("cheap_on_falling_business", falling_revenue(), 59.9, True),
+        ("cheap_on_falling_business", falling_profit(), 60, False),
+        ("cheap_on_falling_business", {}, 10, False),
+        ("loss", {"income_ttm": income_ttm(net_income=-1)}, 125, True),
+        ("loss", {"income_ttm": income_ttm(net_income=0)}, 125, False),
+        (
+            "negative_free_cash_flow",
+            {"cash_flow_ttm": cash_flow_ttm(free=-1)},
+            125,
+            True,
+        ),
+        (
+            "negative_free_cash_flow",
+            {"cash_flow_ttm": cash_flow_ttm(free=0)},
+            125,
+            False,
+        ),
+        (
+            "negative_free_cash_flow",
+            {"cash_flow_ttm": cash_flow_ttm(free=-1)} | BANK,
+            125,
+            False,
+        ),
+        ("profit_without_cash", operating(260, 200, 250, 339), 125, True),
+        ("profit_without_cash", operating(260, 200, 250, 340), 125, False),
+        (
+            "profit_without_cash",
+            with_income(net_income=[150, -100, -100, 100]) | operating(1, 1, 1, 1),
+            125,
+            False,
+        ),
+        ("profit_without_cash", operating(260, None, 250, 339), 125, False),
+        ("profit_without_cash", operating(260, 200, 250, 339) | BANK, 125, False),
+        ("high_debt", debt(2151), 125, True),
+        ("high_debt", debt(200, ebitda=-50), 125, True),
+        ("high_debt", debt(2150), 125, False),
+        ("high_debt", debt(100, ebitda=-50), 125, False),
+        ("high_debt", debt(2151) | BANK, 125, False),
+        ("high_debt", debt(2151, ebitda=None), 125, False),
+        ("thin_interest_cover", interest(201), 125, True),
+        ("thin_interest_cover", interest(200), 125, False),
+        ("thin_interest_cover", interest(None), 125, False),
+        ("thin_interest_cover", interest(201) | BANK, 125, False),
+        ("negative_equity", equity(0), 125, True),
+        ("negative_equity", equity(1), 125, False),
+    ],
+)
+def test_a_sign_appears_exactly_when_its_rule_holds(  # @AC5
+    sign: str, changes: dict[str, Any], close: float, appears: bool
+) -> None:
+    result = figures(stock_fundamentals(**changes), close=close)
+
+    assert (sign in [s.sign for s in result.signs]) is appears
+
+
+def detail(sign: str, changes: dict[str, Any], close: float = 125.0) -> str:
+    result = figures(stock_fundamentals(**changes), close=close)
+    return next(s.detail for s in result.signs if s.sign == sign)
+
+
+def test_the_details_hold_the_numbers() -> None:  # @AC5
+    three = with_income(net_income=[400, 300, 280, 260])
+    assert detail("falling_profit", three) == (
+        "Net income fell in each of the last 3 fiscal years, from 400.0m to 260.0m EUR."
+    )
+    assert detail("falling_revenue", falling_revenue()) == (
+        "Revenue fell in each of the last 2 fiscal years, from 1.5bn to 1.3bn EUR."
+    )
+    assert detail("cheap_on_falling_business", falling_profit(), 59.9) == (
+        "P/E of 11.98, below 12, while net income fell."
+    )
+    both = with_income(
+        net_income=[150, 300, 280, 260], revenue=[1000, 1500, 1400, 1300]
+    )
+    assert detail("cheap_on_falling_business", both, 59.9).endswith(
+        "while net income and revenue fell."
+    )
+    assert detail("loss", {"income_ttm": income_ttm(net_income=-1)}) == (
+        "Net income of -1.0m EUR."
+    )
+    assert detail(
+        "negative_free_cash_flow", {"cash_flow_ttm": cash_flow_ttm(free=-1)}
+    ) == ("Free cash flow of -1.0m EUR.")
+    assert detail("profit_without_cash", operating(260, 200, 250, 339)) == (
+        "Over the last 3 fiscal years, operating cash flow of 789.0m against "
+        "net income of 790.0m EUR."
+    )
+    high = "Net debt of 2.0bn against EBITDA of 500.0m EUR, above 4 times."
+    assert detail("high_debt", debt(2151)) == high
+    for sector in ("utilities", "real_estate"):
+        assert detail("high_debt", debt(2151) | {"sector": sector}) == (
+            f"{high} High debt is usual in this sector."
+        )
+    assert detail("high_debt", debt(200, ebitda=-50)) == (
+        "Net debt of 50.0m against EBITDA of -50.0m EUR, which isn't positive."
+    )
+    assert detail("thin_interest_cover", interest(201)) == (
+        "EBIT covers interest 1.99 times, below 2."
+    )
+    assert detail("negative_equity", equity(0)) == "Equity of 0 EUR."
+
+
+def test_signs_are_in_the_specs_order() -> None:
+    changes = falling_profit() | {"income_ttm": income_ttm(net_income=-1)} | equity(0)
+
+    signs = [s.sign for s in figures(stock_fundamentals(**changes)).signs]
+
+    assert signs == ["falling_profit", "loss", "negative_equity"]
+
+
+@pytest.mark.parametrize(
+    ("total", "noted"),
+    [(481, True), (119, True), (480, False), (120, False), (None, False)],
+)
+def test_a_debt_far_from_the_yearly_balance_sheet_gives_a_note(  # @AC7
+    total: float | None, noted: bool
+) -> None:
+    total_debt = None if total is None else total * MILLION
+
+    note = figures(stock_fundamentals(total_debt=total_debt)).note
+
+    if noted:
+        assert note == (
+            f"Yahoo's summary gives a debt of {total}.0m EUR, the balance sheet "
+            "of 2025-12-31 240.0m: treat the debt figures with care."
+        )
+    else:
+        assert note is None
+
+
+def test_a_property_company_gets_a_note() -> None:
+    note = figures(stock_fundamentals(sector="real_estate")).note
+
+    assert note is not None and "revaluations" in note
