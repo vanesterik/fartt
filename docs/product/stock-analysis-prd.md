@@ -128,7 +128,7 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | G | `get_fundamentals(ticker)` | Margins, debt, growth and valuation ratios from the financial statements, with source and age, and named warning signs (falling profit or revenue, cheap on a falling business, a loss, negative free cash flow, profit without cash, high debt, thin interest cover, negative equity) |
 | G | `compare_peers(ticker)` | Valuation against the sector and the stock's own history |
 | G | `screen(criteria)` | A short list from the universe, with why each ticker passed |
-| G | `get_events(ticker)` | Earnings and dividend dates |
+| G | `get_events(ticker, horizon)` | The next earnings date (and whether it's an estimate) and ex-dividend date, with the sessions until each, and a warning when earnings fall inside the horizon (5 to 60 sessions, 20 by default) or their date is unknown |
 | G | `estimate_value(ticker, assumptions)` | A simple DCF with visible, adjustable assumptions |
 | H | `get_risk_config()` | The risk limits (read only) |
 | H | `plan_trade(...)` | Entry, stop, target, size, reward-to-risk; rejects plans that break a limit |

@@ -14,6 +14,7 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
+from fartt.company_events import StockEvents, calculate_stock_events
 from fartt.config_file import ConfigFileError
 from fartt.data import (
     FX_SUFFIX,
@@ -119,7 +120,7 @@ from fartt.positions import (
     position_state,
     settle_plan,
 )
-from fartt.procedure import analysis_prompt, checkin_prompt
+from fartt.procedure import HORIZON, analysis_prompt, checkin_prompt
 from fartt.risk_config import (
     RISK_FILE,
     Costs,
@@ -228,6 +229,9 @@ INSTRUCTIONS = (
     "get_fundamentals returns a stock's margins, growth, debt and valuation, "
     "worked out from its financial statements, with named warning signs: they "
     "are evidence, not a verdict, and no signs doesn't mean the stock is sound. "
+    "get_events returns when a stock next reports earnings and goes "
+    "ex-dividend, and warns when earnings fall inside a call's horizon, where "
+    "they can gap the price through a stop. "
     "Record every call, buy or pass, with record_decision when it's made; "
     "entries can't be changed afterwards. The server stamps each call with "
     "the regime of the stock's market at that moment. Before a re-analysis of a "
@@ -442,6 +446,13 @@ class MarketRegimeResult(BaseModel):
 
 class MacroEventsResult(MacroEvents):
     ticker: str | None = Field(description="The ticker asked about, or null.")
+    exchange: str = Field(
+        description="The exchange whose sessions and time zone the answer uses."
+    )
+
+
+class EventsResult(StockEvents):
+    ticker: str = Field(description="The ticker, in Yahoo's format.")
     exchange: str = Field(
         description="The exchange whose sessions and time zone the answer uses."
     )
@@ -2502,6 +2513,55 @@ def build_server(
         mean the stock is sound.
         """
         return _fundamentals(cache, ticker)
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
+    def get_events(
+        ticker: Annotated[str, Field(description=TICKER_ARGUMENT)],
+        horizon: Annotated[
+            int,
+            Field(
+                ge=MIN_HORIZON,
+                le=MAX_HORIZON,
+                description=(
+                    "How many sessions of the stock's exchange to look ahead: the "
+                    "horizon of the call you have in mind."
+                ),
+            ),
+        ] = HORIZON,
+    ) -> EventsResult:
+        """
+        Return when a stock next reports earnings and goes ex-dividend, and how
+        many sessions away each is. warning says when earnings fall inside the
+        horizon, where they can gap the price through a stop, when an estimated
+        date may still move into it, and when the date is unknown. The dates are
+        Yahoo's, fetched on every call; an estimated one can move.
+        """
+        try:
+            ticker = _analysable_ticker(ticker)
+        except NotAnalysable as error:
+            raise ToolError(str(error)) from error
+        try:
+            data = cache.provider.company_events(ticker)
+        except UnknownTicker as error:
+            raise ToolError(_unknown_ticker(ticker)) from error
+        except ProviderUnavailable as error:
+            logger.warning(f"get_events {ticker}: {error}")
+            raise ToolError(
+                "The data provider is unreachable, so the earnings and dividend "
+                f"dates of {ticker} aren't known. Try again later."
+            ) from error
+        exchange = calendar_for(ticker)
+        result = calculate_stock_events(data, exchange, horizon, cache.clock())
+        logger.info(f"get_events {ticker}: {horizon} sessions")
+        return EventsResult(
+            ticker=ticker,
+            exchange=exchange,
+            window=result.window,
+            earnings=result.earnings,
+            dividend=result.dividend,
+            warning=result.warning,
+            note=result.note,
+        )
 
     @server.tool(
         annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
