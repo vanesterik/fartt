@@ -32,6 +32,8 @@ from fartt.procedure import (
     analysis_prompt,
     checkin_prompt,
     checkin_tools,
+    opening_prompt,
+    opening_tools,
     procedure_tools,
 )
 from fartt.risk_config import RISK_FILE, Costs, ExchangeCosts, Limits, RiskConfig
@@ -2326,7 +2328,7 @@ async def test_the_analyze_ticker_prompt_is_listed(tmp_path: Path) -> None:
     prompt = prompts[0]
     assert prompt.description
     assert prompt.arguments is not None
-    assert [(a.name, a.required) for a in prompt.arguments] == [("ticker", True)]
+    assert [(a.name, a.required) for a in prompt.arguments] == [("ticker", False)]
     assert prompt.arguments[0].description
 
 
@@ -2352,7 +2354,7 @@ async def test_analyze_ticker_returns_the_procedure_for_the_normalised_ticker(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("ticker", ["", "AS ML", "VOD.L", "EURUSD=X", " eurusd=x "])
+@pytest.mark.parametrize("ticker", ["AS ML", "VOD.L", "EURUSD=X", " eurusd=x "])
 async def test_analyze_ticker_refuses_what_isnt_a_stock_in_the_universe(
     tmp_path: Path, ticker: str
 ) -> None:
@@ -2388,7 +2390,7 @@ async def test_get_analysis_procedure_is_read_only_with_its_arguments(
 
     tool = next(t for t in tools if t.name == "get_analysis_procedure")
     assert tool.description
-    assert tool.input_schema["required"] == ["ticker"]
+    assert tool.input_schema.get("required", []) == []
     assert list(tool.input_schema["properties"]) == ["ticker", "source"]
     assert tool.input_schema["properties"]["ticker"]["description"]
     assert tool.annotations is not None
@@ -2427,7 +2429,7 @@ async def test_get_analysis_procedure_returns_the_prompts_text(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("ticker", ["", "AS ML", "VOD.L", "EURUSD=X", " eurusd=x "])
+@pytest.mark.parametrize("ticker", ["AS ML", "VOD.L", "EURUSD=X", " eurusd=x "])
 async def test_get_analysis_procedure_refuses_as_the_prompt_does(
     tmp_path: Path, ticker: str
 ) -> None:
@@ -2463,6 +2465,7 @@ async def test_every_tool_either_procedure_names_is_registered(tmp_path: Path) -
 
     assert procedure_tools() <= tools
     assert checkin_tools() <= tools
+    assert opening_tools() <= tools
 
 
 @pytest.mark.anyio
@@ -2695,3 +2698,45 @@ async def test_get_analysis_procedure_takes_the_source(
     assert not result.is_error, result.content
     text = result.structured_content["procedure"]
     assert f'source="{source}"' in text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "arguments", [{}, {"ticker": ""}, {"ticker": "  "}], ids=["none", "empty", "blank"]
+)
+async def test_without_a_ticker_prompt_and_tool_return_the_opening(
+    tmp_path: Path, arguments: dict[str, str]
+) -> None:
+    # @AC1
+    fake = provider([])
+    fake.reachable = False
+    cache = cache_for(fake, tmp_path)
+    async with Client(
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
+    ) as client:
+        prompt = await client.get_prompt("analyze_ticker", arguments)
+        results = [
+            await client.call_tool("get_analysis_procedure", arguments | source)
+            for source in ({}, {"source": "screen"})
+        ]
+
+    (message,) = prompt.messages
+    assert message.content.text == opening_prompt()
+    for result in results:
+        assert not result.is_error, result.content
+        assert result.structured_content == {
+            "ticker": None,
+            "procedure": opening_prompt(),
+        }
+    assert fake.history_calls == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_instructions_send_an_analysis_without_a_stock_to_the_opening() -> None:
+    # @AC3
+    sentences = server_module.INSTRUCTIONS.split(". ")
+    (sentence,) = [s for s in sentences if "no stock is named" in s]
+    assert "call get_analysis_procedure without a ticker" in sentence
+    assert "the operator picks" in sentence
