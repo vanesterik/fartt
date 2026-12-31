@@ -21,6 +21,7 @@ from fartt.data import (
     Candle,
     Dividend,
     Listing,
+    NoStatements,
     ProviderUnavailable,
     Sector,
     Split,
@@ -40,6 +41,20 @@ from fartt.events_config import (
     EVENTS_FILE,
     EventsConfigError,
     load_events_config,
+)
+from fartt.fundamentals import (
+    CurrentFigures,
+    Debt,
+    Growth,
+    Kind,
+    MissingFigure,
+    Profitability,
+    StatementPeriod,
+    Valuation,
+    WarningSign,
+    YearFigures,
+    calculate_fundamentals,
+    rate_pairs,
 )
 from fartt.journal import (
     BENCHMARK,
@@ -210,6 +225,9 @@ INSTRUCTIONS = (
     "get_macro_events names the scheduled rate decisions and US figures in the "
     "window a new order could fill in: name them, they count neither for nor "
     "against a call. "
+    "get_fundamentals returns a stock's margins, growth, debt and valuation, "
+    "worked out from its financial statements, with named warning signs: they "
+    "are evidence, not a verdict, and no signs doesn't mean the stock is sound. "
     "Record every call, buy or pass, with record_decision when it's made; "
     "entries can't be changed afterwards. The server stamps each call with "
     "the regime of the stock's market at that moment. Before a re-analysis of a "
@@ -1835,6 +1853,154 @@ def _sector_strength(
     )
 
 
+# A company that reports twice a year has published newer figures by then.
+MAX_INCOME_AGE_DAYS = 305
+
+
+class FundamentalsSources(BaseModel):
+    provider: str = Field(description="Where the statements come from")
+    fetched_at: datetime = Field(description="When they were fetched, UTC")
+    income: StatementPeriod = Field(description="The period of the income figures")
+    cash_flow: StatementPeriod = Field(
+        description="The period of the cash flow figures"
+    )
+    balance_sheet: date | None = Field(description="The balance sheet's date")
+    debt_and_cash: str = Field(description="Where debt and cash come from")
+    based_on: date = Field(description="The session of the close")
+    rate_session: date | None = Field(
+        description="The session of the exchange rate, when one was used"
+    )
+
+
+class FundamentalsResult(BaseModel):
+    ticker: str
+    name: str
+    sector: Sector | None = Field(description="The stock's sector, by Yahoo")
+    industry: str | None = Field(description="Its industry, by Yahoo")
+    kind: Kind = Field(description="Some measures don't apply to banks and insurers")
+    currency: str | None = Field(description="Every amount is in this, as reported")
+    listing_currency: str = Field(description="The currency it trades in")
+    years: list[YearFigures] = Field(description="Fiscal years, oldest first")
+    current: CurrentFigures = Field(description="The current period")
+    profitability: Profitability
+    growth: Growth
+    debt: Debt
+    valuation: Valuation
+    signs: list[WarningSign] = Field(description="Warning signs; not a verdict")
+    sources: FundamentalsSources
+    missing: list[MissingFigure] = Field(description="Every null figure, and why")
+    is_current: bool = Field(
+        description="False when the figures or the close couldn't be updated"
+    )
+    warning: str | None = None
+    note: str | None = None
+
+
+def _fundamentals(cache: StockCache, ticker: str) -> FundamentalsResult:
+    """get_fundamentals's work; see the tool."""
+    tool = "get_fundamentals"
+    _refuse_exchange_rate(ticker, f"{tool} works")
+    snapshot = _snapshot(tool, cache, ticker, 1)
+    listing = snapshot.listing
+    ticker = listing.ticker
+
+    # Why the figures served may be out of date; None once they're updated.
+    stale: str | None = None
+    fund = False
+    try:
+        cache.update_fundamentals(ticker)
+    except ProviderUnavailable as error:
+        logger.warning(f"{tool} {ticker}: {error}")
+        stale = "the data provider is unreachable"
+    except NoStatements:
+        stale = "Yahoo gave no financial statements this time"
+        fund = True
+    except UnknownTicker as error:
+        raise Unserved(_unknown_ticker(ticker)) from error
+    except CACHE_ERRORS as error:
+        raise _cache_error(tool, ticker, error) from error
+    try:
+        cached = cache.fundamentals(ticker)
+    except CACHE_ERRORS as error:
+        raise _cache_error(tool, ticker, error) from error
+    if cached is None:
+        if fund:
+            raise Unserved(
+                f"Yahoo has no financial statements for {ticker} ({listing.name}): "
+                "it's a fund, an index or a company Yahoo has none for. Retrying "
+                "won't help; ask for a company's stock."
+            )
+        raise Unserved(
+            f"No fundamentals are cached for {ticker} yet and the data provider "
+            "is unreachable. Try again later."
+        )
+
+    data = cached.fundamentals
+    reader = _CachedReader(tool, cache)
+    pairs = rate_pairs(data.currency, listing.currency)
+    # An unlisted pair isn't read: a malformed currency has no cache folder.
+    _, unlisted = _update_all(tool, cache, pairs)
+    fetched_on = exchange_date(listing.exchange, cached.fetched_at)
+    figures = calculate_fundamentals(
+        data,
+        fetched_on=fetched_on,
+        close=snapshot.candles[-1],
+        listing_currency=listing.currency,
+        splits=reader.splits(ticker),
+        rates={p: [] if p in unlisted else reader.candles(p) for p in pairs},
+    )
+
+    today = exchange_date(listing.exchange, cache.clock())
+    warnings = [snapshot.warning]
+    if stale is not None:
+        days = (today - fetched_on).days
+        age = "today" if days == 0 else f"{days} day{'s' if days != 1 else ''} ago"
+        warnings.append(
+            f"The figures couldn't be updated: {stale}. They were fetched on "
+            f"{fetched_on.isoformat()}, {age}. Try again later."
+        )
+    warnings.append(figures.rate_warning)
+    ends = figures.income.ends
+    if ends is not None and (today - ends).days > MAX_INCOME_AGE_DAYS:
+        warnings.append(
+            f"The newest income figures ended on {ends.isoformat()}, "
+            f"{(today - ends).days} days ago: newer ones should have been "
+            "published by now."
+        )
+    is_current = snapshot.is_current and stale is None
+    logger.info(f"{tool} {ticker}: {figures.kind}, current={is_current}")
+    return FundamentalsResult(
+        ticker=ticker,
+        name=listing.name,
+        sector=data.sector,
+        industry=data.industry,
+        kind=figures.kind,
+        currency=data.currency,
+        listing_currency=listing.currency,
+        years=figures.years,
+        current=figures.current,
+        profitability=figures.profitability,
+        growth=figures.growth,
+        debt=figures.debt,
+        valuation=figures.valuation,
+        signs=figures.signs,
+        sources=FundamentalsSources(
+            provider="Yahoo Finance",
+            fetched_at=cached.fetched_at,
+            income=figures.income,
+            cash_flow=figures.cash_flow,
+            balance_sheet=figures.balance_sheet,
+            debt_and_cash="Yahoo's summary, which gives no date for them",
+            based_on=snapshot.candles[-1].date,
+            rate_session=figures.rate_session,
+        ),
+        missing=figures.missing,
+        is_current=is_current,
+        warning=" ".join(w for w in warnings if w) or None,
+        note=figures.note,
+    )
+
+
 def _unreachable(ticker: str) -> ToolError:
     return ToolError(
         f"The data provider is unreachable, so there's no quote for {ticker}. "
@@ -2318,6 +2484,24 @@ def build_server(
         doesn't forecast returns, so it counts neither for nor against a buy.
         """
         return _sector_strength(cache, market_config, ticker)
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
+    def get_fundamentals(
+        ticker: Annotated[
+            str,
+            Field(description="One ticker in Yahoo's format: AAPL, ASML.AS."),
+        ],
+    ) -> FundamentalsResult:
+        """
+        Return a stock's margins, growth, debt and valuation, worked out from its
+        financial statements in the currency it reports in, with up to four fiscal
+        years, where each figure comes from and how old it is. missing lists every
+        figure that isn't there, with the reason. signs name what deserves a closer
+        look, such as a low price on falling profit: they follow fixed rules and
+        aren't a verdict, and no signs means none of the rules fired, which doesn't
+        mean the stock is sound.
+        """
+        return _fundamentals(cache, ticker)
 
     @server.tool(
         annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)

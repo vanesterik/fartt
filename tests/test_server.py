@@ -329,6 +329,7 @@ async def test_the_tools_are_listed(tmp_path: Path) -> None:
         "get_candles",
         "get_checkin_procedure",
         "get_decisions",
+        "get_fundamentals",
         "get_indicators",
         "get_macro_events",
         "get_market_regime",
