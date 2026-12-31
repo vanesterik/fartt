@@ -10,7 +10,7 @@ from fartt.data import History
 from fartt.market_config import Indices, MarketConfig, RegimeConfig
 from fartt.server import build_server
 from fartt.stock_cache import StockCache
-from tests.fakes import MARKET_CONFIG, RISK_CONFIG, FakeProvider
+from tests.fakes import MARKET_CONFIG, RISK_CONFIG, SCREEN_CONFIG, FakeProvider
 from tests.test_get_market_regime import (
     FALLING,
     RISING,
@@ -110,7 +110,9 @@ async def test_only_the_stocks_own_index_is_fetched(tmp_path: Path) -> None:
 async def test_no_argument_sets_the_regime(tmp_path: Path) -> None:
     # @AC2
     cache = cache_for(market(), tmp_path)
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+    server = build_server(
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+    )
     async with Client(server) as client:
         tools = (await client.list_tools()).tools
 

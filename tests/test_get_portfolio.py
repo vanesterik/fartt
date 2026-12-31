@@ -9,7 +9,14 @@ from fartt.server import build_server
 from fartt.server import server as server_module
 from fartt.stock_cache import StockCache
 from fartt.trade_plan import leg_costs
-from tests.fakes import MARKET_CONFIG, RISK_CONFIG, exit_line, fill_line, reset_line
+from tests.fakes import (
+    MARKET_CONFIG,
+    RISK_CONFIG,
+    SCREEN_CONFIG,
+    exit_line,
+    fill_line,
+    reset_line,
+)
 from tests.test_server import cache_for, call, journal_of, seed
 from tests.test_settle_positions import (
     DAYS,
@@ -209,7 +216,9 @@ async def test_get_portfolio_settles_so_it_is_idempotent_not_read_only(
 ) -> None:
     cache = cache_for(fake(), tmp_path)
     async with Client(
-        build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+        build_server(
+            cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+        )
     ) as client:
         tools = (await client.list_tools()).tools
     (tool,) = [t for t in tools if t.name == "get_portfolio"]

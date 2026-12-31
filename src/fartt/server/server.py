@@ -130,6 +130,7 @@ from fartt.risk_config import (
     load_risk_config,
 )
 from fartt.scoring import RATE_DECIMALS, Unscorable, score_call, score_plan
+from fartt.screen_config import SCREEN_FILE, ScreenConfig, load_screen_config
 from fartt.sector_strength import (
     IndexReturn,
     NoIndexReturn,
@@ -2210,14 +2211,16 @@ def build_server(
     journal: Journal,
     risk_config: RiskConfig,
     market_config: MarketConfig,
+    screen_config: ScreenConfig,
     events_file: Path = DEFAULT_ASSETS_DIR / EVENTS_FILE,
 ) -> MCPServer:
     """
     Build the MCP server on `cache`, which also supplies the provider (for
     quotes) and the clock (for market hours and the time a call is
     recorded), `journal`, where calls are recorded, `risk_config`, the
-    operator's limits and costs, and `market_config`, the operator's market
-    indices and volatility threshold, both read once at start.
+    operator's limits and costs, `market_config`, the operator's market
+    indices and volatility threshold, and `screen_config`, the operator's
+    screening thresholds, all read once at start.
     `events_file`, the operator's list of macro events, is read on every call.
 
     A factory rather than a module-level server, so tests can pass a cache
@@ -3438,6 +3441,7 @@ def main() -> None:
     try:
         risk_config = load_risk_config(assets_dir / RISK_FILE)
         market_config = load_market_config(assets_dir / MARKET_FILE)
+        screen_config = load_screen_config(assets_dir / SCREEN_FILE)
     except ConfigFileError as error:
         raise SystemExit(str(error)) from error
     logger.info(f"Serving stocks cached in {assets_dir} over stdio")
@@ -3446,5 +3450,6 @@ def main() -> None:
         Journal(assets_dir / "journal"),
         risk_config,
         market_config,
+        screen_config,
         assets_dir / EVENTS_FILE,
     ).run()

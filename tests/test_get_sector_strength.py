@@ -12,7 +12,13 @@ from fartt.market_config import MarketConfig
 from fartt.server import build_server
 from fartt.server import server as server_module
 from fartt.stock_cache import StockCache
-from tests.fakes import MARKET_CONFIG, RISK_CONFIG, FakeProvider, stock_candle
+from tests.fakes import (
+    MARKET_CONFIG,
+    RISK_CONFIG,
+    SCREEN_CONFIG,
+    FakeProvider,
+    stock_candle,
+)
 from tests.test_server import (
     AFTER_CLOSE,
     AFTER_CLOSE_27,
@@ -82,7 +88,7 @@ async def call(
     ticker: str = "ASML.AS",
     config: MarketConfig = MARKET_CONFIG,
 ) -> Any:
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, config)
+    server = build_server(cache, journal_of(cache), RISK_CONFIG, config, SCREEN_CONFIG)
     async with Client(server) as client:
         return await client.call_tool("get_sector_strength", {"ticker": ticker})
 
@@ -390,7 +396,9 @@ async def test_the_answer_stays_within_4000_characters(tmp_path: Path) -> None:
 async def test_the_description_says_it_doesnt_forecast(tmp_path: Path) -> None:
     # @AC8
     cache = cache_for(provider(), tmp_path)
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+    server = build_server(
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+    )
     async with Client(server) as client:
         tools = (await client.list_tools()).tools
 

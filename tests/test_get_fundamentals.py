@@ -16,6 +16,7 @@ from tests.fakes import (
     MARKET_CONFIG,
     MILLION,
     RISK_CONFIG,
+    SCREEN_CONFIG,
     FakeProvider,
     balance_sheet,
     income_ttm,
@@ -59,7 +60,9 @@ def add_norwegian(fake: FakeProvider, **changes: Any) -> None:
 
 
 async def call(cache: StockCache, ticker: str = "ASML.AS") -> Any:
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+    server = build_server(
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+    )
     async with Client(server) as client:
         return await client.call_tool("get_fundamentals", {"ticker": ticker})
 
@@ -338,7 +341,9 @@ async def test_the_description_says_signs_arent_a_verdict(
     tmp_path: Path,
 ) -> None:  # @AC5
     cache = cache_for(fake_provider(), tmp_path)
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG)
+    server = build_server(
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG
+    )
     async with Client(server) as client:
         tools = (await client.list_tools()).tools
     tool = next(t for t in tools if t.name == "get_fundamentals")

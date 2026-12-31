@@ -10,7 +10,7 @@ from fartt.journal import Journal
 from fartt.server import build_server
 from fartt.server import server as server_module
 from fartt.stock_cache import StockCache
-from tests.fakes import MARKET_CONFIG, RISK_CONFIG, FakeProvider
+from tests.fakes import MARKET_CONFIG, RISK_CONFIG, SCREEN_CONFIG, FakeProvider
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKED_IN = ROOT / "assets" / EVENTS_FILE
@@ -57,7 +57,9 @@ async def events(
     fake = FakeProvider({}, {}, now)
     fake.reachable = False
     cache = cache_for(fake, tmp_path)
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, file)
+    server = build_server(
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG, file
+    )
     arguments = {} if ticker is None else {"ticker": ticker}
     async with Client(server) as client:
         result = await client.call_tool("get_macro_events", arguments)
@@ -345,7 +347,7 @@ async def test_it_calls_no_provider_and_writes_nothing(tmp_path: Path) -> None:
     fake = FakeProvider({}, {}, at("2027-02-03"))
     cache = cache_for(fake, tmp_path)
     server = build_server(
-        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, CHECKED_IN
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG, CHECKED_IN
     )
 
     async with Client(server) as client:
@@ -364,7 +366,7 @@ async def test_a_ticker_the_procedure_refuses_is_refused(
     fake = FakeProvider({}, {}, at("2027-02-03"))
     cache = cache_for(fake, tmp_path)
     server = build_server(
-        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, CHECKED_IN
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG, CHECKED_IN
     )
 
     async with Client(server) as client:
@@ -408,7 +410,9 @@ async def test_an_edit_takes_effect_on_the_next_call(tmp_path: Path) -> None:
     fake = FakeProvider({}, {}, at("2027-02-03"))
     cache = cache_for(fake, tmp_path)
     file = tmp_path / EVENTS_FILE
-    server = build_server(cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, file)
+    server = build_server(
+        cache, journal_of(cache), RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG, file
+    )
     async with Client(server) as client:
         answers = []
         for text in (None, CHECKED_IN.read_text(), "not toml"):
