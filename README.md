@@ -41,7 +41,7 @@ The tools stage 1 waits for are there. When recording starts is the operator's d
 
 There's a way out too. If the plans still trail the index after 60 closed plans or 18 months, whichever comes first, the conclusion is to stop picking stocks and buy the ETF.
 
-**Built so far:** market data, technical analysis, the journal and its scoring, the analysis procedure, trade plans with paper trading, the market regime and sector strength, macro events, and fundamentals and earnings dates. **Next:** screening and peer comparison, news, charts, rule validation, Saxo market data and live orders. The [project board](https://github.com/users/vanesterik/projects/3) has the current state, and the [PRD](docs/product/stock-analysis-prd.md) has the full reasoning.
+**Built so far:** market data, technical analysis, the journal and its scoring, the analysis procedure, trade plans with paper trading, the market regime and sector strength, macro events, fundamentals and earnings dates, and screening. **Next:** peer comparison, news, charts, rule validation, Saxo market data and live orders. The [project board](https://github.com/users/vanesterik/projects/3) has the current state, and the [PRD](docs/product/stock-analysis-prd.md) has the full reasoning.
 
 This is a personal research project: not a product, not financial advice, and not a source of signals.
 
@@ -86,6 +86,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 - **Never delete `assets/journal/`.** It's the record of every call, it can't be rebuilt, and it isn't in git. `assets/stocks/` is only a cache and is safe to delete.
 - **Risk limits and trading costs** are in `assets/risk.toml`. Restart the session after changing them.
 - **The market indices, the volatility threshold and the sector funds** are in `assets/market.toml`. Restart the session after changing them.
+- **The screen's thresholds** are in `assets/screen.toml`. Restart the session after changing them.
 - **The dates of rate decisions and US figures** are in `assets/events.toml`. Every month or so, compare them with the page listed for each kind, correct them, set `checked` to that day and commit. A change takes effect at once. The dates run to the end of 2027; extend them, and `through`, when the 2028 calendars are out.
 - **After the kill switch trips,** run `get_portfolio` in a session first, then `task reset-kill-switch -- --note "why"` in a shell.
 - **Prices** come from Yahoo Finance through [yfinance](https://github.com/ranaroussi/yfinance): daily, delayed and unofficial.
@@ -101,7 +102,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 | `src/fartt/technical/` | Indicators, trend, support and resistance |
 | `src/fartt/trade_plan.py`, `positions.py`, `portfolio.py` | Plans, paper trading and the portfolio |
 | `src/fartt/journal.py`, `scoring.py`, `performance.py` | The journal, its scores and the results |
-| `assets/` | The risk limits, the market indices and sector funds, the event dates, the journal and the price cache |
+| `assets/` | The risk limits, the market indices and sector funds, the screen's thresholds, the event dates, the journal and the price cache |
 | `CLAUDE.md` | The detailed technical reference, also read by Claude Code |
 
 `task --list` shows every command, and `task check` runs all the checks the git hooks run.
