@@ -1,6 +1,6 @@
 import pytest
 
-from fartt.journal import SIGNALS
+from fartt.journal import SIGNALS, Source
 from fartt.procedure import (
     CHECKIN_SECTIONS,
     CHECKIN_STEPS,
@@ -55,13 +55,38 @@ def test_the_prompt_is_about_the_ticker() -> None:
     assert "ASML.AS" in PROMPT
 
 
-def test_steps_without_tools_are_reported_as_skipped_with_their_epic() -> None:
-    # @AC1
-    assert "skipped: no tool yet (epic G)" in step_text(3)
-    for number in (1, 2, 4, 5, 6, 7, 8):
-        assert "skipped: no tool yet" not in step_text(number)
-    assert "epic F" not in PROMPT
-    assert "epic H" not in PROMPT
+@pytest.mark.parametrize("source", ["screen", "named"])
+def test_no_step_is_reported_as_skipped(source: Source) -> None:
+    # @AC4
+    text = analysis_prompt("ASML.AS", source)
+    assert "no tool yet" not in text
+    assert "skipped" not in text.lower()
+    assert "epic" not in text
+
+
+@pytest.mark.parametrize("source", ["screen", "named"])
+def test_passing_the_screen_never_counts(source: Source) -> None:
+    # @AC4
+    text = step_text(3, analysis_prompt("ASML.AS", source))
+    assert "never count for or against a call" in text
+    assert "have no signal" in text
+
+
+def test_step_3_reports_a_screened_stock_from_the_answer_at_hand() -> None:
+    # @AC4
+    text = step_text(3, analysis_prompt("ASML.AS", "screen"))
+    assert "Report its market, rank and figures" in text
+    assert "already in this conversation" in text
+    assert "`other_listings`" in text
+    assert "don't call `screen` again" in text
+
+
+def test_step_3_says_a_named_stock_wasnt_screened() -> None:
+    # @AC4
+    text = step_text(3)
+    assert '"not run: named by the operator"' in text
+    assert "don't call `screen`" in text
+    assert "wouldn't say whether it passed" in text
 
 
 def test_step_5_names_the_technical_tools_trend_first() -> None:
@@ -74,7 +99,6 @@ def test_step_5_names_the_technical_tools_trend_first() -> None:
 def test_step_6_reads_the_portfolio_then_plans_the_trade() -> None:
     # @AC1
     assert STEPS[5].tools == ("get_portfolio", "plan_trade")
-    assert STEPS[5].epic is None
     text = step_text(6)
     assert text.index("`get_portfolio()`") < text.index('`plan_trade(ticker="ASML.AS"')
 
@@ -169,7 +193,7 @@ def test_an_open_call_or_stale_data_means_no_new_call() -> None:
     assert PROMPT.count("don't record a call") >= 2
 
 
-def test_skipped_steps_are_not_filled_in_from_elsewhere() -> None:
+def test_nothing_is_filled_in_from_elsewhere() -> None:
     assert "own knowledge" in PROMPT
 
 
@@ -207,7 +231,7 @@ def test_the_report_sections_are_named_in_order() -> None:
         "Evidence for",
         "Evidence against",
         "The plan",
-        "Skipped steps",
+        "Screening",
         "Earlier calls",
         "What was recorded",
     )
@@ -241,15 +265,16 @@ def test_procedure_tools_names_every_tool_the_prompt_uses() -> None:
 def test_the_plan_section_reports_the_plan_or_why_there_is_none() -> None:
     # @AC3
     report = PROMPT[PROMPT.index("## Report") :]
-    plan = report[report.index("**The plan**") : report.index("**Skipped steps**")]
+    plan = report[report.index("**The plan**") : report.index("**Screening**")]
     assert "shares, entry, stop, target, risk, reward-to-risk" in plan
     assert "why there is none" in plan
     recorded = report[report.index("**What was recorded**") :]
     assert "`valid_for`" in recorded
 
 
-def test_the_prompt_stays_readable_in_one_go() -> None:
-    assert len(PROMPT.split()) < 2000
+@pytest.mark.parametrize("source", ["screen", "named"])
+def test_the_prompt_stays_readable_in_one_go(source: Source) -> None:
+    assert len(analysis_prompt("ASML.AS", source).split()) < 2000
 
 
 @pytest.mark.parametrize(
@@ -336,7 +361,6 @@ def test_the_view_weighs_the_market_too() -> None:
 def test_step_4_reads_the_fundamentals_then_the_events() -> None:
     # @AC1
     assert STEPS[3].tools == ("get_fundamentals", "get_events")
-    assert STEPS[3].epic is None
     text = step_text(4)
     assert (
         'Call `get_fundamentals(ticker="ASML.AS")`, then '
@@ -455,7 +479,7 @@ def test_the_report_has_the_fundamentals_and_events() -> None:
     assert "the next earnings date and how it weighed" in text
     assert "the ex-dividend dates" in text
     assert "what is stale, failed or unknown, and why" in text
-    plan = report[report.index("**The plan**") : report.index("**Skipped steps**")]
+    plan = report[report.index("**The plan**") : report.index("**Screening**")]
     assert "an earnings report inside the horizon" in plan
 
 
@@ -586,7 +610,7 @@ def test_the_report_names_the_events_with_the_market_and_the_plan() -> None:
     market = report[
         report.index("**Market and sector**") : report.index("**Evidence for**")
     ]
-    plan = report[report.index("**The plan**") : report.index("**Skipped steps**")]
+    plan = report[report.index("**The plan**") : report.index("**Screening**")]
     assert "the macro events in the window, that none is scheduled" in market
     assert "what is unknown and why, with the `warning`" in market
     assert "name the macro events in its window" in plan

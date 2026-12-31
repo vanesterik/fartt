@@ -3,8 +3,9 @@ The PRD's eight-step analysis procedure (section 5) and its daily check-in as
 data, and the text of the `analyze_ticker` and `daily_checkin` prompts
 generated from them.
 
-A later epic fills in its step by adding its tools to the step's entry (and
-the signal names they feed to `TOOL_SIGNALS`) and clearing its `epic`.
+A step's tools are on its entry, and the signal names they feed in
+`TOOL_SIGNALS`. Step 3 calls none: what it reports depends on where the stock
+came from.
 
 """
 
@@ -13,19 +14,19 @@ from typing import NamedTuple
 from fartt.data import calendar_for
 from fartt.journal import Source
 from fartt.market_regime import market_of
+from fartt.screen import MAX_STOCKS
 
 
 class Step(NamedTuple):
     number: int
     name: str
     purpose: str
-    # The tools that carry the step today, as the server registers them, in
-    # the order the agent calls them.
+    # The tools that carry the step, as the server registers them, in the
+    # order the agent calls them.
     tools: tuple[str, ...]
-    # The epic that adds the step's tools, for a step without any yet.
-    epic: str | None = None
-    # What the agent does with the tools, beyond calling them. `{ticker}` and
-    # `{market}` (the stock's, us or europe) are filled in per prompt.
+    # What the agent does with the tools, beyond calling them. `{ticker}`,
+    # `{market}` (the stock's, us or europe) and `{screening}` (by the
+    # stock's source) are filled in per prompt.
     detail: str = ""
 
 
@@ -39,6 +40,7 @@ EVENTS_TOOL = "get_macro_events"
 SECTOR_TOOL = "get_sector_strength"
 FUNDAMENTALS_TOOL = "get_fundamentals"
 COMPANY_EVENTS_TOOL = "get_events"
+SCREEN_TOOL = "screen"
 # Fixed, so returns in get_performance are comparable across calls; a plan's
 # position closes at its call's horizon, so call and trade cover one span.
 HORIZON = 20
@@ -74,7 +76,13 @@ STEPS: tuple[Step, ...] = (
             "reason and go on with step 3."
         ),
     ),
-    Step(3, "Screening", "Which stocks are worth a closer look?", (), "G"),
+    Step(
+        3,
+        "Screening",
+        "Which stocks are worth a closer look?",
+        (),
+        detail="{screening}",
+    ),
     Step(
         4,
         "Fundamental analysis",
@@ -155,6 +163,25 @@ STEPS: tuple[Step, ...] = (
     ),
 )
 
+# What step 3 says, by where the stock came from.
+_SCREENING: dict[Source, str] = {
+    "screen": (
+        "This stock came from the screen. Report its market, rank and figures "
+        f"from the `{SCREEN_TOOL}` answer already in this conversation (when only "
+        "its `other_listings` name this ticker, those of the listing it's under); "
+        f"don't call `{SCREEN_TOOL}` again."
+    ),
+    "named": (
+        'Report "not run: named by the operator" and don\'t call '
+        f"`{SCREEN_TOOL}`: it lists at most {MAX_STOCKS} stocks per market, so a "
+        "stock's absence wouldn't say whether it passed."
+    ),
+}
+_SCREENING_WEIGHT = (
+    "Passing the screen and a high rank are why a stock is looked at: they "
+    "never count for or against a call, and have no signal."
+)
+
 # The journal's signal names (journal.SIGNALS) each tool's output feeds, so
 # the agent names a signal by what it read rather than inventing one.
 TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
@@ -183,7 +210,7 @@ REPORT_SECTIONS: tuple[str, ...] = (
     "Evidence for",
     "Evidence against",
     "The plan",
-    "Skipped steps",
+    "Screening",
     "Earlier calls",
     "What was recorded",
 )
@@ -214,7 +241,10 @@ _REPORT_DETAILS = (
         "limit, or no room in the portfolio. With a plan, name the macro events "
         "in its window and an earnings report inside the horizon."
     ),
-    'each as "skipped: no tool yet (epic X)".',
+    (
+        "the stock's market, rank and figures from the screen, or "
+        '"not run: named by the operator".'
+    ),
     (
         f"what `{EARLIER_CALLS_TOOL}` returned, and whether the evidence has "
         "changed since an open call."
@@ -240,20 +270,18 @@ def _call(tool: str, ticker: str) -> str:
     return f'`{tool}(ticker="{ticker}")`'
 
 
-def _step_text(step: Step, ticker: str) -> str:
+def _step_text(step: Step, ticker: str, source: Source) -> str:
     heading = f"### Step {step.number}: {step.name}\n{step.purpose}"
+    detail = step.detail.format(
+        ticker=ticker,
+        market=market_of(calendar_for(ticker)),
+        screening=f"{_SCREENING[source]} {_SCREENING_WEIGHT}",
+    )
     if not step.tools:
-        lines = [
-            heading,
-            f'Report it as "skipped: no tool yet (epic {step.epic})".',
-        ]
-        if step.detail:
-            lines.append(step.detail)
-        return "\n".join(lines)
+        return f"{heading}\n{detail}"
     calls = ", then ".join(_call(tool, ticker) for tool in step.tools)
     if step.tools == (RECORD_TOOL,):
         calls = f"`{RECORD_TOOL}`, as below"
-    detail = step.detail.format(ticker=ticker, market=market_of(calendar_for(ticker)))
     return f"{heading}\nCall {calls}. {detail}"
 
 
@@ -268,7 +296,7 @@ def _signals_text() -> str:
 
 def analysis_prompt(ticker: str, source: Source = "named") -> str:
     """The prompt text for analysing `ticker` (already normalised)."""
-    steps = "\n\n".join(_step_text(step, ticker) for step in STEPS)
+    steps = "\n\n".join(_step_text(step, ticker, source) for step in STEPS)
     report = "\n".join(
         f"{i}. **{section}**: {detail}"
         for i, (section, detail) in enumerate(
@@ -292,8 +320,8 @@ call, but don't record a call: two overlapping calls on one stock are one bet \
 counted twice in `get_performance`.
 
 ## The steps
-A step without a tool yet is reported as skipped, never silently left out. \
-Don't fill it in from your own knowledge or from tools outside this server.
+Report every step, never silently leave one out. Don't fill in what the tools \
+don't return from your own knowledge or from tools outside this server.
 
 {steps}
 
