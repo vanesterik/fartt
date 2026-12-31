@@ -22,7 +22,7 @@ An AI agent could easily make this worse, because it's good at telling a convinc
 
 ## How it works
 
-1. **Analyse.** The agent follows the same eight-step procedure for every stock: market context, sector, screening, fundamentals, technicals, trade plan, execution and review. Steps that don't have tools yet are reported as skipped.
+1. **Analyse.** The agent follows the same eight-step procedure for every stock: market context, sector, screening, fundamentals, technicals, trade plan, execution and review. You can name the stock, or start from the screen's list and pick one.
 2. **Decide.** Each analysis ends in a recorded call: `buy` or `pass`. A buy needs a plan with an entry, a stop, a target and a size, and the server refuses a plan that breaks a risk limit.
 3. **Paper trade.** The server fills and closes each plan on real daily prices, with trading costs.
 4. **Score.** Every call and every closed plan is compared with a world index ETF (IWDA) over the same period.
@@ -67,6 +67,8 @@ This starts a Claude Code session that can use only Fartt's tools: no shell, fil
 > analyse ASML.AS
 ```
 
+Ask for an analysis without naming a stock ("analyse a stock") and the agent shows the screen's list with a suggestion, and you pick.
+
 Tickers use Yahoo's format: `AAPL` for a US listing, and a suffix for Euronext: `.AS` Amsterdam, `.PA` Paris, `.BR` Brussels, `.LS` Lisbon, `.MI` Milan, `.IR` Dublin, `.OL` Oslo.
 
 ### Check in daily
@@ -82,7 +84,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 ### Good to know
 
 - **Until you decide to start stage 1, only do practice runs:** add "don't record anything" to the request, so the journal stays empty.
-- **Slash commands** do the same as asking: `/mcp__fartt__analyze_ticker ASML.AS` and `/mcp__fartt__daily_checkin`.
+- **Slash commands** do the same as asking: `/mcp__fartt__analyze_ticker ASML.AS` and `/mcp__fartt__daily_checkin`. `analyze_ticker` works without a ticker too.
 - **Never delete `assets/journal/`.** It's the record of every call, it can't be rebuilt, and it isn't in git. `assets/stocks/` is only a cache and is safe to delete.
 - **Risk limits and trading costs** are in `assets/risk.toml`. Restart the session after changing them.
 - **The market indices, the volatility threshold and the sector funds** are in `assets/market.toml`. Restart the session after changing them.
