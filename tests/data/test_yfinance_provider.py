@@ -1,8 +1,9 @@
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 import pytest
+from yfinance import EquityQuery
 from yfinance.exceptions import (
     YFPricesMissingError,
     YFRateLimitError,
@@ -10,6 +11,8 @@ from yfinance.exceptions import (
 )
 
 from fartt.data import (
+    MARKET_CURRENCIES,
+    SECTORS,
     BalanceSheet,
     Candle,
     CashFlowStatement,
@@ -21,10 +24,15 @@ from fartt.data import (
     NoStatements,
     ProviderUnavailable,
     Quote,
+    ScreenedStock,
+    ScreenFilters,
     Split,
     UnknownTicker,
     UnsupportedExchange,
     YFinanceProvider,
+)
+from fartt.data.yfinance_provider import (
+    _EXCHANGES,  # pyright: ignore[reportPrivateUsage]
 )
 
 NY = "America/New_York"
@@ -786,3 +794,277 @@ def test_company_events_raises_what_the_other_methods_raise() -> None:  # @AC7
         unreachable.company_events("ASML.AS")
     with pytest.raises(UnsupportedExchange):
         unlisted.company_events("VOD.L")
+
+
+# The screen.
+
+FILTERS = ScreenFilters({"EUR": 2e9, "NOK": 20e9, "USD": 2.5e9}, True, 4, None)
+NET_DEBT = "netdebtebitda.lasttwelvemonths"
+EBITDA = "ebitda.lasttwelvemonths"
+
+
+def quote_row(symbol: str, **changes: Any) -> dict[str, Any]:
+    """A row of Yahoo's screener."""
+    fields: dict[str, Any] = {
+        "symbol": symbol,
+        "longName": f"{symbol} name",
+        "shortName": symbol,
+        "currency": "EUR",
+        "regularMarketPrice": 100.0,
+        "marketCap": 10_000_000_000,
+        "averageDailyVolume3Month": 1_000_000,
+        "twoHundredDayAverage": 80.0,
+        "fiftyTwoWeekChangePercent": 50.0,
+    }
+    return fields | changes
+
+
+class FakeScreener:
+    """One list of rows per query; a request at offset 0 starts the next one."""
+
+    def __init__(self, *queries: list[dict[str, Any]], shift: int = 0) -> None:
+        self._queries = list(queries)
+        self._shift = shift  # How much later than asked the second page starts
+        self._rows: list[dict[str, Any]] = []
+        self.calls: list[tuple[EquityQuery, dict[str, Any]]] = []
+
+    def __call__(self, query: EquityQuery, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append((query, kwargs))
+        offset = kwargs["offset"]
+        if offset == 0:
+            self._rows = self._queries.pop(0) if self._queries else []
+        start = offset + (self._shift if offset == 225 else 0)
+        return {
+            "quotes": self._rows[start : start + kwargs["size"]],
+            "total": len(self._rows),
+        }
+
+
+def screen_with(screener: Any, **filters: Any) -> list[ScreenedStock]:
+    provider = YFinanceProvider(screener=screener)
+    return provider.screen("europe", FILTERS._replace(**filters))
+
+
+def both(*operands: EquityQuery) -> EquityQuery:
+    return EquityQuery("and", list(operands))
+
+
+def either(*operands: EquityQuery) -> EquityQuery:
+    return EquityQuery("or", list(operands))
+
+
+def q(operator: str, field: str, *values: Any) -> EquityQuery:
+    return EquityQuery(operator, [field, *values])
+
+
+def europe_clause() -> EquityQuery:
+    return either(
+        both(
+            q("is-in", "exchange", "AMS", "PAR", "BRU", "LIS", "MIL", "ISE"),
+            q("gte", "intradaymarketcap", 2e9),
+        ),
+        both(q("eq", "exchange", "OSL"), q("gte", "intradaymarketcap", 20e9)),
+    )
+
+
+PROFIT = q("gt", "netincomeis.lasttwelvemonths", 0)
+
+
+def queries(screener: FakeScreener) -> list[dict[str, Any]]:
+    return [query.to_dict() for query, _ in screener.calls]
+
+
+def test_screen_asks_yahoo_per_market() -> None:
+    # @AC2
+    europe = FakeScreener()
+    us = FakeScreener()
+
+    screen_with(europe)
+    YFinanceProvider(screener=us).screen("us", FILTERS)
+
+    assert queries(europe)[0] == both(europe_clause(), PROFIT).to_dict()
+    codes = ("NMS", "NGM", "NCM", "NYQ", "ASE", "PCX", "BTS")
+    assert (
+        queries(us)[0]
+        == both(
+            both(q("is-in", "exchange", *codes), q("gte", "intradaymarketcap", 2.5e9)),
+            PROFIT,
+        ).to_dict()
+    )
+    assert len(europe.calls) == 4
+    for _, kwargs in europe.calls + us.calls:
+        assert kwargs == {
+            "offset": 0,
+            "size": 250,
+            "sortField": "ticker",
+            "sortAsc": True,
+        }
+
+
+def test_screen_asks_for_debt_and_banks() -> None:
+    # @AC3
+    screener = FakeScreener()
+
+    screen_with(screener)
+
+    banks = q(
+        "is-in",
+        "industry",
+        "Banks\u2014Diversified",
+        "Banks\u2014Regional",
+        "Insurance\u2014Diversified",
+        "Insurance\u2014Life",
+        "Insurance\u2014Property & Casualty",
+        "Insurance\u2014Reinsurance",
+        "Insurance\u2014Specialty",
+    )
+    over = either(
+        both(q("gt", NET_DEBT, 4), q("gt", EBITDA, 0)),
+        both(q("lt", NET_DEBT, 0), q("lte", EBITDA, 0)),
+    )
+    within = either(
+        q("lte", NET_DEBT, 4), both(q("gt", NET_DEBT, 4), q("lte", EBITDA, 0))
+    )
+    assert queries(screener)[1:] == [
+        both(europe_clause(), PROFIT, extra).to_dict()
+        for extra in (banks, over, within)
+    ]
+
+
+def test_screen_narrows_to_a_sector() -> None:
+    # @AC5
+    screener = FakeScreener()
+
+    screen_with(screener, sector="health_care")
+
+    clause = {"operator": "EQ", "operands": ["sector", "Healthcare"]}
+    assert len(screener.calls) == 4
+    for query in queries(screener):
+        assert clause in query["operands"]
+
+
+def test_every_sector_has_a_name_yahoo_knows() -> None:
+    for sector in SECTORS:
+        screen_with(FakeScreener(), sector=sector)
+
+
+def test_screen_without_the_profit_filter() -> None:
+    screener = FakeScreener()
+
+    screen_with(screener, require_profit=False)
+
+    assert queries(screener)[0] == europe_clause().to_dict()
+    assert "netincomeis" not in str(queries(screener))
+
+
+def test_screen_reads_the_rows() -> None:
+    full = quote_row(
+        "A2A.MI",
+        longName="A2A S.p.A.",
+        shortName="A2A",
+        regularMarketPrice=2.2,
+        marketCap=6_875_730_432,
+        averageDailyVolume3Month=8_861_116,
+        twoHundredDayAverage=2.31222,
+        fiftyTwoWeekChangePercent=-4.9265327,
+    )
+    bare = {"symbol": "ASML.AS"}
+    worthless = quote_row("AD.AS", marketCap=0, longName="")
+
+    stocks = {s.ticker: s for s in screen_with(FakeScreener([full, bare, worthless]))}
+
+    a2a = stocks["A2A.MI"]
+    assert a2a[:8] == (
+        "A2A.MI",
+        "A2A S.p.A.",
+        "A2A",
+        "EUR",
+        2.2,
+        6_875_730_432,
+        8_861_116,
+        2.31222,
+    )
+    assert a2a.return_1y == pytest.approx(-0.049265327)
+    assert stocks["ASML.AS"][1:9] == (None,) * 8
+    assert stocks["AD.AS"].market_cap is None
+    assert stocks["AD.AS"].name is None
+
+
+def test_screen_says_how_the_debt_compares() -> None:
+    # @AC3
+    bank, heavy, light, blank = (
+        quote_row(ticker) for ticker in ("INGA.AS", "ORA.PA", "AD.AS", "WKL.AS")
+    )
+    screener = FakeScreener([bank, heavy, light, blank], [bank], [bank, heavy], [light])
+
+    debts = {s.ticker: s.debt for s in screen_with(screener)}
+
+    assert debts == {
+        "INGA.AS": "not_judged",
+        "ORA.PA": "over_limit",
+        "AD.AS": "within_limit",
+        "WKL.AS": "unknown",
+    }
+
+
+def test_screen_keeps_a_stock_missing_from_one_answer() -> None:
+    screener = FakeScreener([], [], [], [quote_row("AD.AS")])
+
+    (stock,) = screen_with(screener)
+
+    assert (stock.ticker, stock.debt) == ("AD.AS", "within_limit")
+
+
+def many(count: int) -> list[dict[str, Any]]:
+    return [quote_row(f"T{number:03d}.AS") for number in range(count)]
+
+
+def test_screen_reads_every_page_once() -> None:
+    rows = many(600)
+    screener = FakeScreener(rows)
+
+    stocks = screen_with(screener)
+
+    assert [s.ticker for s in stocks] == [r["symbol"] for r in rows]
+    assert [kwargs["offset"] for _, kwargs in screener.calls[:3]] == [0, 225, 450]
+
+
+def test_screen_survives_a_shift_between_pages() -> None:
+    rows = many(600)
+
+    stocks = screen_with(FakeScreener(rows, shift=10))
+
+    assert [s.ticker for s in stocks] == [r["symbol"] for r in rows]
+
+
+def test_screen_leaves_out_tickers_outside_the_universe() -> None:
+    rows = [quote_row(ticker) for ticker in ("VOD.L", "^GSPC", "ASML.AS")]
+
+    assert [s.ticker for s in screen_with(FakeScreener(rows))] == ["ASML.AS"]
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        YFRateLimitError(),
+        {"quotes": [quote_row("AD.AS")]},
+        {"quotes": [], "total": 600},
+        {"quotes": [], "total": 300},
+    ],
+)
+def test_screen_is_unavailable_when_a_page_fails(second: object) -> None:
+    # @AC7
+    def screener(query: EquityQuery, **kwargs: Any) -> dict[str, Any]:
+        if kwargs["offset"] == 0:
+            return {"quotes": many(250), "total": 600}
+        if isinstance(second, Exception):
+            raise second
+        assert isinstance(second, dict)
+        return cast(dict[str, Any], second)
+
+    with pytest.raises(ProviderUnavailable, match="screener"):
+        screen_with(screener)
+
+
+def test_the_exchanges_match_the_markets_currencies() -> None:
+    assert {m: tuple(e) for m, e in _EXCHANGES.items()} == MARKET_CURRENCIES

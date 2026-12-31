@@ -28,3 +28,16 @@ class _Config:
     debug: _Debug
 
 config: _Config
+
+class EquityQuery:
+    def __init__(self, operator: str, operand: list[Any]) -> None: ...
+    def to_dict(self) -> dict[str, Any]: ...
+
+def screen(
+    query: EquityQuery,
+    *,
+    offset: int = ...,
+    size: int = ...,
+    sortField: str = ...,
+    sortAsc: bool = ...,
+) -> dict[str, Any]: ...

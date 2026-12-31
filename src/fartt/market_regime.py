@@ -8,14 +8,12 @@ would change with `market.toml` or a corrected price history.
 """
 
 from datetime import date
-from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from fartt.data import MarketName
 from fartt.market_config import US_CALENDAR
 from fartt.technical import MovingAverage, RegimeState, Volatility
-
-MarketName = Literal["us", "europe"]
 
 
 def market_of(exchange: str) -> MarketName:

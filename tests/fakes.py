@@ -11,9 +11,12 @@ from fartt.data import (
     History,
     IncomeStatement,
     Listing,
+    MarketName,
     NoStatements,
     ProviderUnavailable,
     Quote,
+    ScreenedStock,
+    ScreenFilters,
     UnknownTicker,
     newest_closed_session,
     normalise_ticker,
@@ -74,6 +77,9 @@ class FakeProvider:
         self.statements: dict[str, Fundamentals] = {}
         self.fundamentals_calls: list[str] = []
         self.events: dict[str, CompanyEvents] = {}
+        self.screens: dict[MarketName, list[ScreenedStock]] = {}
+        self.unscreenable: set[MarketName] = set()
+        self.screen_calls: list[tuple[MarketName, ScreenFilters]] = []
 
     def listing(self, ticker: str) -> Listing:
         ticker = normalise_ticker(ticker)
@@ -116,6 +122,12 @@ class FakeProvider:
         self._check(ticker)
         return self.events[ticker]
 
+    def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
+        self.screen_calls.append((market, filters))
+        if not self.reachable or market in self.unscreenable:
+            raise ProviderUnavailable("Fake provider is unreachable")
+        return list(self.screens.get(market, []))
+
     def _check(self, ticker: str) -> None:
         if not self.reachable or ticker in self.unreachable:
             raise ProviderUnavailable("Fake provider is unreachable")
@@ -126,6 +138,24 @@ class FakeProvider:
 def stock_candle(day: date, close: float = 100.0, volume: float = 1000.0) -> Candle:
     """A daily candle for `day` around `close`."""
     return Candle(day, close - 0.5, close + 1.0, close - 1.0, close, volume)
+
+
+def screened_stock(ticker: str, **changes: Any) -> ScreenedStock:
+    """A large, liquid, rising listing of `ticker`, with `changes`."""
+    currency = "NOK" if ticker.endswith(".OL") else "EUR" if "." in ticker else "USD"
+    fields: dict[str, Any] = {
+        "ticker": ticker,
+        "name": f"{ticker} name",
+        "short_name": None,
+        "currency": currency,
+        "price": 100.0,
+        "market_cap": 100e9,
+        "average_volume_3m": 1_000_000.0,
+        "average_200d": 80.0,
+        "return_1y": 0.5,
+        "debt": "within_limit",
+    }
+    return ScreenedStock(**(fields | changes))
 
 
 def regime_stamp(**changes: Any) -> RegimeStamp:

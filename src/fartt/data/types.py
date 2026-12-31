@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from datetime import date, datetime
 from typing import Literal, NamedTuple, get_args
 
@@ -18,6 +19,18 @@ Sector = Literal[
     "communication_services",
 ]
 SECTORS: tuple[Sector, ...] = get_args(Sector)
+
+MarketName = Literal["us", "europe"]
+
+# The currencies a market's exchanges trade in, which a screen needs a rate for.
+MARKET_CURRENCIES: dict[MarketName, tuple[str, ...]] = {
+    "us": ("USD",),
+    "europe": ("EUR", "NOK"),
+}
+
+# How a screened stock's net debt to EBITDA compares with the threshold; banks
+# and insurers aren't judged on it.
+ScreenedDebt = Literal["within_limit", "over_limit", "unknown", "not_judged"]
 
 
 class Candle(NamedTuple):
@@ -94,6 +107,30 @@ class CompanyEvents(NamedTuple):
     # The last report for some stocks, the next one for others.
     last_earnings: date | None
     ex_dividend: date | None  # The next one or the last
+
+
+class ScreenFilters(NamedTuple):
+    """What the provider's screener filters on."""
+
+    min_market_cap: Mapping[str, float]  # Per currency of MARKET_CURRENCIES, in it
+    require_profit: bool
+    max_net_debt_to_ebitda: float
+    sector: Sector | None
+
+
+class ScreenedStock(NamedTuple):
+    """One listing a screen found; a figure the provider leaves out is `None`."""
+
+    ticker: str
+    name: str | None  # The full company name, the same for each listing
+    short_name: str | None
+    currency: str | None
+    price: float | None
+    market_cap: float | None  # In `currency`, as `price` and `average_200d`
+    average_volume_3m: float | None  # Shares a day
+    average_200d: float | None
+    return_1y: float | None  # A fraction, without dividends
+    debt: ScreenedDebt
 
 
 class _Statement(BaseModel):

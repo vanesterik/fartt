@@ -6,7 +6,10 @@ from fartt.data.types import (
     Fundamentals,
     History,
     Listing,
+    MarketName,
     Quote,
+    ScreenedStock,
+    ScreenFilters,
 )
 
 
@@ -76,4 +79,14 @@ class DataProvider(Protocol):
 
     def company_events(self, ticker: str) -> CompanyEvents:
         """Return the company's earnings and ex-dividend dates."""
+        ...
+
+    def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
+        """
+        Return the stocks of the market that pass every filter but debt, each
+        with how its debt compares; only tickers of the universe. Raises
+        `ProviderUnavailable` when any part can't be read, never a partial
+        list.
+
+        """
         ...

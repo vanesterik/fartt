@@ -29,8 +29,11 @@ from fartt.data import (
     Fundamentals,
     History,
     Listing,
+    MarketName,
     ProviderUnavailable,
     Quote,
+    ScreenedStock,
+    ScreenFilters,
 )
 from fartt.journal import Journal, Reset
 from fartt.risk_config import RISK_FILE, RiskConfig, RiskConfigError, load_risk_config
@@ -63,6 +66,9 @@ class _Offline:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 
     def company_events(self, ticker: str) -> CompanyEvents:
+        raise ProviderUnavailable("The kill switch reset uses cached data only")
+
+    def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 
 
