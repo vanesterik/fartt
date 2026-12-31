@@ -36,6 +36,8 @@ RISK_CONFIG_TOOL = "get_risk_config"
 REGIME_TOOL = "get_market_regime"
 EVENTS_TOOL = "get_macro_events"
 SECTOR_TOOL = "get_sector_strength"
+FUNDAMENTALS_TOOL = "get_fundamentals"
+COMPANY_EVENTS_TOOL = "get_events"
 # Fixed, so returns in get_performance are comparable across calls; a plan's
 # position closes at its call's horizon, so call and trade cover one span.
 HORIZON = 20
@@ -151,6 +153,8 @@ TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
     EVENTS_TOOL: (),
     # The sector ranking is context, not evidence.
     SECTOR_TOOL: (),
+    FUNDAMENTALS_TOOL: ("fundamentals",),
+    COMPANY_EVENTS_TOOL: ("earnings",),
     "get_trend": ("trend",),
     "get_indicators": ("moving_averages", "rsi", "macd", "volume", "atr"),
     "get_support_resistance": ("support_resistance",),

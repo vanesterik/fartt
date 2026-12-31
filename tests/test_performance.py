@@ -292,8 +292,8 @@ def test_every_signal_is_listed_in_order() -> None:
     signals = calculate_performance(journal.decisions, journal.scores).signals
 
     assert [s.signal for s in signals] == list(SIGNALS)
-    assert len(signals) == 9
-    assert signals[-1].signal == "market_regime"
+    assert len(signals) == 11
+    assert [s.signal for s in signals[-2:]] == ["fundamentals", "earnings"]
     assert signals[-1].used.calls == 0
     by_name = {s.signal: s for s in signals}
     assert by_name["trend"].used.calls == 1  # decision_draft uses trend and rsi
@@ -329,6 +329,21 @@ def test_a_signal_is_used_with_either_stance() -> None:
     assert volume.not_used.hit_rate == 0.0
     assert volume.not_used.average_excess_return == -0.01
     assert volume.not_used.average_edge == -0.01
+
+
+def test_calls_from_before_a_signal_count_as_not_using_it() -> None:
+    # @AC7
+    journal = Journal()
+    journal.scored(0.01)
+    journal.scored(0.01, signals=[Signal(name="earnings", stance="against")])
+
+    signals = calculate_performance(journal.decisions, journal.scores).signals
+
+    by_name = {s.signal: s for s in signals}
+    assert by_name["fundamentals"].used.calls == 0
+    assert by_name["fundamentals"].not_used.calls == 2
+    assert by_name["earnings"].used.calls == 1
+    assert by_name["earnings"].not_used.calls == 1
 
 
 def test_each_side_of_a_signal_has_its_own_minimum() -> None:
