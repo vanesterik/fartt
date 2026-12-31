@@ -590,6 +590,31 @@ def test_a_line_from_before_regimes_reads_without_one_and_stays(tmp_path: Path) 
     assert journal_file(tmp_path).read_bytes().startswith(before)
 
 
+@pytest.mark.parametrize("source", ["screen", "named"])
+def test_a_source_is_stored_with_its_call(tmp_path: Path, source: str) -> None:
+    # @AC6
+    stored = Journal(tmp_path).append(decision_draft(source=source))
+
+    assert stored.source == source
+    assert Journal(tmp_path).decisions()[0].source == source
+
+
+def test_a_line_from_before_sources_reads_without_one_and_stays(tmp_path: Path) -> None:
+    # @AC6
+    journal = Journal(tmp_path)
+    old = journal.append(decision_draft())
+    entry = json.loads(journal_file(tmp_path).read_text(encoding="utf-8"))
+    del entry["source"]
+    before = (json.dumps(entry) + "\n").encode()
+    journal_file(tmp_path).write_bytes(before)
+
+    new = journal.append(decision_draft(source="screen"))
+
+    assert journal.decisions() == [old, new]
+    assert journal.decisions()[0].source is None
+    assert journal_file(tmp_path).read_bytes().startswith(before)
+
+
 def test_a_stamp_from_before_since_reads_with_null_and_stays(tmp_path: Path) -> None:
     # @AC8
     journal = Journal(tmp_path)

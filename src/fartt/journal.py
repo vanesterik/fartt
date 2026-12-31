@@ -12,7 +12,8 @@ A call's score is a line with `"kind": "score"` and its `decision_id`,
 written once its horizon has passed. A decision has at most one, and it
 comes after the decision's line. A buy may carry its trade plan in the
 decision line's `plan`. A call's `regime` is the server's stamp of the market
-it was made in (`fartt.market_regime`).
+it was made in (`fartt.market_regime`). Its `source` says where the stock came
+from, the screen's list or the operator's own idea, as the agent passed it.
 
 A buy's plan is paper traded: a `"kind": "fill"` line when its limit order
 fills, then a `"kind": "exit"` line when the position closes, or a
@@ -67,6 +68,7 @@ SignalName = Literal[
 # Derived, so the names the SDK validates against are the only list.
 SIGNALS: tuple[str, ...] = get_args(SignalName)
 Direction = Literal["buy", "pass"]
+Source = Literal["screen", "named"]
 Stance = Literal["for", "against"]
 
 DECISION = "decision"
@@ -116,6 +118,14 @@ class DecisionDraft(BaseModel):
     )
     reasoning: str = Field(description="The agent's summary of why.")
     signals: list[Signal] = Field(description="The evidence the call rests on.")
+    # Absent from lines written before sources were recorded, which read as null.
+    source: Source | None = Field(
+        default=None,
+        description=(
+            "Where the stock came from: screen (the screen listed it) or named "
+            "(the operator's own idea); null for calls from before it was recorded."
+        ),
+    )
     decision_session: date = Field(
         description="The stock's last closed session when the call was recorded."
     )

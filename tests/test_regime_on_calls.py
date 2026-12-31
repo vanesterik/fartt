@@ -123,6 +123,7 @@ async def test_no_argument_sets_the_regime(tmp_path: Path) -> None:
         "horizon",
         "reasoning",
         "signals",
+        "source",
         "plan",
     }
     assert tool.description is not None

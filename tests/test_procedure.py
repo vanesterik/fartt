@@ -603,3 +603,12 @@ def test_the_checkin_reports_the_upcoming_events() -> None:
     assert "each kind its `warning` says to check, with the page" in text
     assert "Upcoming events (to 6 Jan, Amsterdam time)" in text
     assert "To check: Fed rate decision, last checked 41 days ago: <page>" in text
+
+
+def test_the_recording_names_the_source_to_pass() -> None:
+    # @AC6
+    assert 'source="named"' in section("Recording the call")
+    assert 'source="screen"' not in PROMPT
+    screened = analysis_prompt("ASML.AS", "screen")
+    assert 'source="screen"' in screened
+    assert 'source="named"' not in screened

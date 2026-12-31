@@ -1387,6 +1387,7 @@ def decision(**changes: Any) -> dict[str, Any]:
         "horizon": 20,
         "reasoning": "Trend up, support holding.",
         "signals": SIGNALS_SENT,
+        "source": "named",
     }
     return arguments | changes
 
@@ -1448,6 +1449,7 @@ async def test_record_decision_returns_the_stored_entry(tmp_path: Path) -> None:
         "horizon": 20,
         "reasoning": "Trend up, support holding.",
         "signals": SIGNALS_SENT,
+        "source": "named",
         "decision_session": "2026-10-29",
         "close": 102.0,
         "horizon_ends": session_after("XAMS", date(2026, 10, 29), 20).isoformat(),
@@ -1582,6 +1584,7 @@ async def test_a_call_during_the_session_uses_the_previous_close(
         ({"reasoning": "x" * 2001}, "reasoning"),
         ({"ticker": "NOPE"}, "NOPE"),
         ({"ticker": "BMW.DE"}, ".AS"),
+        ({"source": "idea"}, "source"),
     ],
 )
 async def test_invalid_arguments_are_tool_errors_and_record_nothing(
@@ -1605,6 +1608,7 @@ async def test_invalid_arguments_are_tool_errors_and_record_nothing(
         ({"signals": [{"name": "trend", "stance": "neutral"}]}, ["for", "against"]),
         ({"horizon": 61}, ["60"]),
         ({"reasoning": "x" * 2001}, ["2,000"]),
+        ({"source": "idea"}, ["screen", "named"]),
     ],
 )
 async def test_an_invalid_value_error_says_what_is_allowed(
@@ -2132,6 +2136,7 @@ async def test_ten_of_the_largest_calls_fit_within_max_decisions_chars(
         signals=[Signal(name=name, stance="for", note="n" * 200) for name in SIGNALS],
         plan=largest_plan(),
         regime=regime_stamp(is_current=False, warning="w" * 200),
+        source="screen",
     )
     seed(cache, *(largest for _ in range(12)))
     for decision_id in range(1, 13):
@@ -2370,7 +2375,7 @@ async def test_analyze_ticker_refuses_what_isnt_a_stock_in_the_universe(
 
 
 @pytest.mark.anyio
-async def test_get_analysis_procedure_is_read_only_with_one_ticker_argument(
+async def test_get_analysis_procedure_is_read_only_with_its_arguments(
     tmp_path: Path,
 ) -> None:
     cache = cache_for(provider([]), tmp_path)
@@ -2384,7 +2389,7 @@ async def test_get_analysis_procedure_is_read_only_with_one_ticker_argument(
     tool = next(t for t in tools if t.name == "get_analysis_procedure")
     assert tool.description
     assert tool.input_schema["required"] == ["ticker"]
-    assert list(tool.input_schema["properties"]) == ["ticker"]
+    assert list(tool.input_schema["properties"]) == ["ticker", "source"]
     assert tool.input_schema["properties"]["ticker"]["description"]
     assert tool.annotations is not None
     assert tool.annotations.read_only_hint is True
@@ -2629,3 +2634,64 @@ def test_the_instructions_say_the_limits_are_the_operators() -> None:
     )
     assert "operator" in sentence
     assert "can't change" in sentence
+
+
+@pytest.mark.anyio
+async def test_a_call_without_a_source_is_refused_and_records_nothing(
+    tmp_path: Path,
+) -> None:
+    # @AC6
+    cache = cache_for(provider(sessions("XAMS", 3)), tmp_path)
+    arguments = decision()
+    del arguments["source"]
+
+    result = await call(cache, arguments, "record_decision")
+
+    assert result.is_error
+    assert "source" in result.content[0].text
+    assert not journal_path(cache).exists()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("source", ["screen", "named"])
+async def test_the_source_comes_back_as_stored(tmp_path: Path, source: str) -> None:
+    # @AC6
+    cache = cache_for(provider(sessions("XAMS", 3)), tmp_path)
+
+    recorded = await record(cache, source=source)
+
+    assert not recorded.is_error, recorded.content
+    assert recorded.structured_content["source"] == source
+    for arguments in ({}, {"id": 1}):
+        (entry,) = (await get_decisions(cache, **arguments)).structured_content[
+            "decisions"
+        ]
+        assert entry["source"] == source
+
+
+@pytest.mark.anyio
+async def test_a_call_from_before_sources_has_none(tmp_path: Path) -> None:
+    # @AC6
+    cache = cache_for(provider(sessions("XAMS", 3)), tmp_path)
+    seed(cache, decision_draft())
+
+    (entry,) = (await get_decisions(cache)).structured_content["decisions"]
+
+    assert entry["source"] is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("source", ["screen", "named"])
+async def test_get_analysis_procedure_takes_the_source(
+    tmp_path: Path, source: str
+) -> None:
+    # @AC6
+    arguments = {"ticker": "ASML.AS", "source": source}
+
+    result = await call(
+        cache_for(provider([]), tmp_path), arguments, "get_analysis_procedure"
+    )
+
+    assert not result.is_error, result.content
+    text = result.structured_content["procedure"]
+    assert f'source="{source}"' in text
