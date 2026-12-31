@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -15,10 +15,12 @@ from tests.fakes import (
     RISK_CONFIG,
     SCREEN_CONFIG,
     FakeProvider,
+    decision_draft,
+    decision_score,
     screened_stock,
     stock_candle,
 )
-from tests.test_server import AFTER_CLOSE, cache_for, journal_of, sessions
+from tests.test_server import AFTER_CLOSE, cache_for, journal_of, seed, sessions
 
 
 @pytest.fixture
@@ -273,6 +275,7 @@ async def test_the_answer_stays_small(tmp_path: Path) -> None:
         ],
     }
     cache = cache_for(fake, tmp_path)
+    seed(cache, decision_draft(ticker="EU0.AS"))
     await screen(cache)
     fake.now += timedelta(days=1)
     fake.unreachable = {"EURUSD=X", "EURNOK=X"}
@@ -314,3 +317,52 @@ async def test_a_screen_writes_only_the_rates(tmp_path: Path) -> None:
         "stocks/EURUSD=X",
     ]
     assert [p.name for p in tmp_path.iterdir()] == ["stocks"]
+
+
+@pytest.mark.anyio
+async def test_open_calls_are_marked_scored_ones_are_not(tmp_path: Path) -> None:
+    # @AC5
+    cache = cache_for(provider(), tmp_path)
+    before = await screen(cache)
+    seed(
+        cache,
+        # 1: open, and its horizon has passed.
+        decision_draft(
+            decision_session=date(2026, 9, 1), horizon_ends=date(2026, 9, 29)
+        ),
+        decision_draft(),  # 2: newer on the same ticker, scored below.
+        decision_draft(ticker="EQNR.OL", currency="NOK", exchange="XOSL"),  # 3: scored.
+    )
+    for scored in (2, 3):
+        journal_of(cache).append_score(decision_score(scored))
+    lines = journal_of(cache).path.read_bytes()
+
+    content = await screen(cache)
+
+    europe = content["markets"]["europe"]["stocks"]
+    assert [(s["ticker"], s["open_call"]) for s in europe] == [
+        ("ASML.AS", 1),
+        ("EQNR.OL", None),
+    ]
+    for market in ("us", "europe"):
+        assert tickers(content, market) == tickers(before, market)
+    assert journal_of(cache).path.read_bytes() == lines
+
+
+@pytest.mark.anyio
+async def test_a_damaged_journal_fails_the_screen(tmp_path: Path) -> None:
+    # @AC5
+    fake = provider()
+    cache = cache_for(fake, tmp_path)
+    seed(cache, decision_draft())
+    path = journal_of(cache).path
+    with path.open("ab") as file:
+        file.write(b"not json\n")
+
+    result = await call(cache)
+
+    assert result.is_error
+    text = result.content[0].text
+    assert str(path) in text
+    assert "line 2" in text
+    assert fake.screen_calls == []

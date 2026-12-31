@@ -1911,6 +1911,7 @@ _MARKET_LABELS: dict[MarketName, str] = {"us": "US", "europe": "European"}
 
 def _screen(
     cache: StockCache,
+    journal: Journal,
     config: ScreenConfig,
     market: MarketName | None,
     sector: Sector | None,
@@ -1918,6 +1919,14 @@ def _screen(
     """screen's work; see the tool."""
     tool = "screen"
     thresholds = config.thresholds
+    # Read before Yahoo is asked for anything, so a damaged journal fails at once.
+    try:
+        decisions = journal.decisions()
+        scores = journal.scores()
+    except CACHE_ERRORS as error:
+        raise _journal_unreadable(tool, journal.path, error) from error
+    # Oldest first, so the newest open call on a ticker wins.
+    open_calls = {d.ticker: d.id for d in decisions if _status(d, scores) == "open"}
     fetched_at = cache.clock().astimezone(UTC).replace(microsecond=0)
     pairs = {
         currency: pair
@@ -1972,7 +1981,7 @@ def _screen(
             )
         )
 
-    screens = calculate_screen(found, thresholds, rates)
+    screens = calculate_screen(found, thresholds, rates, open_calls)
     asked: list[MarketName] = [market] if market else list(MARKET_CURRENCIES)
     markets: dict[MarketName, MarketScreen] = {
         name: screens.get(name)
@@ -2677,9 +2686,10 @@ def build_server(
         thresholds, the highest one-year return first. Passing is a reason to
         analyse a stock, not to buy it, and a high past return isn't a forecast.
         A bank or insurer isn't judged on debt. The thresholds are the
-        operator's and can't be changed here.
+        operator's and can't be changed here. open_call marks a stock with a
+        call still running: it can be analysed but gets no new call.
         """
-        return _screen(cache, screen_config, market, sector)
+        return _screen(cache, journal, screen_config, market, sector)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def get_fundamentals(

@@ -48,6 +48,12 @@ class ScreenStock(BaseModel):
     other_listings: list[str] = Field(
         description="The company's other listings that passed, most traded first."
     )
+    open_call: int | None = Field(
+        description=(
+            "The journal id of the newest call not scored yet on this ticker or "
+            "one of its other_listings; null without one."
+        )
+    )
 
 
 class MarketScreen(BaseModel):
@@ -80,6 +86,7 @@ def calculate_screen(
     stocks: Mapping[MarketName, Sequence[ScreenedStock]],
     thresholds: ScreenThresholds,
     rates: Mapping[str, float],  # Units of each currency per euro, with EUR at 1.0
+    open_calls: Mapping[str, int],  # Each ticker's newest open call id
 ) -> dict[MarketName, MarketScreen]:
     """
     One list per market given. Companies are compared over all markets given,
@@ -116,7 +123,7 @@ def calculate_screen(
         market: MarketScreen(
             passed=len(passed),
             without_debt_figure=without_figure[market],
-            stocks=_ranked(passed),
+            stocks=_ranked(passed, open_calls),
         )
         for market, passed in shown.items()
     }
@@ -166,7 +173,9 @@ def _preferred(listings: list[_Listing]) -> _Listing:
     )
 
 
-def _ranked(passed: list[tuple[_Listing, list[str]]]) -> list[ScreenStock]:
+def _ranked(
+    passed: list[tuple[_Listing, list[str]]], open_calls: Mapping[str, int]
+) -> list[ScreenStock]:
     strongest = sorted(passed, key=lambda x: (-x[0].return_1y, x[0].stock.ticker))
     return [
         ScreenStock(
@@ -180,6 +189,14 @@ def _ranked(passed: list[tuple[_Listing, list[str]]]) -> list[ScreenStock]:
             above_200d=round(listing.above_200d, 4),
             debt="not_judged" if listing.stock.debt == "not_judged" else "within_limit",
             other_listings=others,
+            open_call=max(
+                (
+                    open_calls[ticker]
+                    for ticker in [listing.stock.ticker, *others]
+                    if ticker in open_calls
+                ),
+                default=None,
+            ),
         )
         for rank, (listing, others) in enumerate(strongest[:MAX_STOCKS], start=1)
     ]
