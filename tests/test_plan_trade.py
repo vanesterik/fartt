@@ -311,6 +311,7 @@ async def record(cache: StockCache, **changes: Any) -> Any:
         "horizon": 20,
         "reasoning": "Trend up, support holding.",
         "signals": [{"name": "trend", "stance": "for"}],
+        "source": "named",
     }
     return await call(cache, arguments | changes, "record_decision")
 

@@ -11,6 +11,7 @@ the signal names they feed to `TOOL_SIGNALS`) and clearing its `epic`.
 from typing import NamedTuple
 
 from fartt.data import calendar_for
+from fartt.journal import Source
 from fartt.market_regime import market_of
 
 
@@ -265,7 +266,7 @@ def _signals_text() -> str:
     return "\n".join(lines)
 
 
-def analysis_prompt(ticker: str) -> str:
+def analysis_prompt(ticker: str, source: Source = "named") -> str:
     """The prompt text for analysing `ticker` (already normalised)."""
     steps = "\n\n".join(_step_text(step, ticker) for step in STEPS)
     report = "\n".join(
@@ -366,8 +367,8 @@ reasoning says the weekly trend couldn't be judged.
 
 ## Recording the call
 Call `{RECORD_TOOL}` with ticker="{ticker}", the direction, horizon={HORIZON} \
-(sessions), the reasoning, and `signals`: each piece of evidence the call \
-used, by the journal's names below, each `for` or `against` the call. The \
+(sessions), source="{source}" (why the stock was looked at), the reasoning, \
+and `signals`: each piece of evidence the call used, by the journal's names below, each `for` or `against` the call. The \
 evidence against goes in as `against`, not left out. A `buy` also passes \
 `plan`: the `entry`, `stop`, `target` and `valid_for` that `{PLAN_TOOL}` \
 accepted; the server refuses a buy without one. A `pass` has no plan.

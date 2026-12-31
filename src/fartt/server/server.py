@@ -75,6 +75,7 @@ from fartt.journal import (
     Positions,
     Score,
     Signal,
+    Source,
 )
 from fartt.macro_events import MacroEvents, calculate_macro_events, without_events
 from fartt.market_config import (
@@ -2930,6 +2931,16 @@ def build_server(
                 ),
             ),
         ],
+        source: Annotated[
+            Source,
+            Field(
+                description=(
+                    "Where the stock came from, as the analysis procedure's text "
+                    "says: screen when the operator picked it from the screen's "
+                    "list, named when it was the operator's own idea."
+                )
+            ),
+        ],
         plan: Annotated[
             PlanRequest | None,
             Field(
@@ -2951,7 +2962,8 @@ def build_server(
         new call. A buy carries its trade plan (see plan_trade); a pass
         has none. The server also stamps the call with the regime of the
         stock's market, as get_market_regime judges it at that moment; the
-        market_regime signal is something else: how you weighed it.
+        market_regime signal is something else: how you weighed it. source
+        is stored as given.
         """
         if plan is not None and direction == "pass":
             raise ToolError(
@@ -3017,6 +3029,7 @@ def build_server(
             horizon=horizon,
             reasoning=reasoning,
             signals=signals,
+            source=source,
             decision_session=candle.date,
             close=round(candle.close, DECIMALS),
             horizon_ends=horizon_ends,
@@ -3494,6 +3507,15 @@ def build_server(
     )
     def get_analysis_procedure(
         ticker: Annotated[str, Field(description=TICKER_ARGUMENT)],
+        source: Annotated[
+            Source,
+            Field(
+                description=(
+                    "screen when the operator picked the stock from the screen's "
+                    "list, else named."
+                )
+            ),
+        ] = "named",
     ) -> ProcedureResult:
         """
         Return fartt's analysis procedure for one ticker: the steps, the
@@ -3505,7 +3527,9 @@ def build_server(
         except NotAnalysable as error:
             raise ToolError(str(error)) from error
         logger.info(f"get_analysis_procedure {normalised}")
-        return ProcedureResult(ticker=normalised, procedure=analysis_prompt(normalised))
+        return ProcedureResult(
+            ticker=normalised, procedure=analysis_prompt(normalised, source)
+        )
 
     @server.tool(
         annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
