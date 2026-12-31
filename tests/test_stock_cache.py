@@ -12,13 +12,19 @@ from fartt.data import (
     Dividend,
     History,
     Listing,
+    NoStatements,
     ProviderUnavailable,
     Split,
     UnknownTicker,
     UnsupportedExchange,
 )
-from fartt.stock_cache import NoHistory, StockCache, UpdateResult
-from tests.fakes import FakeProvider, stock_candle
+from fartt.stock_cache import (
+    CachedFundamentals,
+    NoHistory,
+    StockCache,
+    UpdateResult,
+)
+from tests.fakes import FakeProvider, stock_candle, stock_fundamentals
 
 AAPL = Listing("AAPL", "Apple Inc.", "USD", "XNYS")
 # NYSE is open at 20:00 UTC on 2026-10-29 and closed (plus margin) at 21:00.
@@ -518,3 +524,80 @@ def test_a_fill_racing_a_first_fill_updates_what_it_wrote(
 
     assert result == UpdateResult(new_candles=0, rebuilt=None, fetched=False)
     assert [c.date for c in cache.latest("AAPL", 10)] == DAYS[:3]
+
+
+def test_fundamentals_are_cached_with_the_time_they_were_fetched(
+    cache: StockCache, provider: FakeProvider, tmp_path: Path
+) -> None:
+    provider.statements["AAPL"] = stock_fundamentals()
+
+    assert cache.update_fundamentals("aapl") is True
+    assert cache.fundamentals("AAPL") == CachedFundamentals(
+        fetched_at=DURING_SESSION, fundamentals=stock_fundamentals()
+    )
+    assert (tmp_path / "stocks" / "AAPL" / "fundamentals.json").exists()
+
+
+def test_fundamentals_are_asked_for_once_per_session(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    provider.statements["AAPL"] = stock_fundamentals()
+    cache.update_fundamentals("AAPL")
+
+    assert cache.update_fundamentals("AAPL") is False
+    provider.now = AFTER_CLOSE
+    assert cache.update_fundamentals("AAPL") is True
+    assert cache.update_fundamentals("AAPL") is False
+    assert provider.fundamentals_calls == ["AAPL", "AAPL"]
+
+
+@pytest.mark.parametrize("error", [ProviderUnavailable, NoStatements])
+def test_a_failed_update_keeps_the_cached_fundamentals(
+    cache: StockCache, provider: FakeProvider, error: type[Exception]
+) -> None:
+    provider.statements["AAPL"] = stock_fundamentals()
+    cache.update_fundamentals("AAPL")
+    cached = cache.fundamentals("AAPL")
+    provider.now = AFTER_CLOSE
+    if error is ProviderUnavailable:
+        provider.reachable = False
+    else:
+        del provider.statements["AAPL"]
+
+    with pytest.raises(error):
+        cache.update_fundamentals("AAPL")
+
+    assert cache.fundamentals("AAPL") == cached
+
+
+def test_fundamentals_of_an_uncached_ticker_are_none(
+    cache: StockCache, tmp_path: Path
+) -> None:
+    assert cache.fundamentals("AAPL") is None
+    assert not (tmp_path / "stocks" / "AAPL").exists()
+
+
+def test_a_damaged_fundamentals_file_is_a_value_error(
+    cache: StockCache, provider: FakeProvider, tmp_path: Path
+) -> None:
+    directory = tmp_path / "stocks" / "AAPL"
+    directory.mkdir(parents=True)
+    (directory / "fundamentals.json").write_text('{"fetched_at"')
+
+    with pytest.raises(ValueError):
+        cache.fundamentals("AAPL")
+    with pytest.raises(ValueError):
+        cache.update_fundamentals("AAPL")
+
+
+def test_updating_the_candles_leaves_the_fundamentals(
+    cache: StockCache, provider: FakeProvider, tmp_path: Path
+) -> None:
+    provider.statements["AAPL"] = stock_fundamentals()
+    cache.update_fundamentals("AAPL")
+    path = tmp_path / "stocks" / "AAPL" / "fundamentals.json"
+    before = path.read_text()
+
+    cache.update("AAPL")
+
+    assert path.read_text() == before

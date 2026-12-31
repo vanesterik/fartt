@@ -9,10 +9,13 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import NamedTuple
 
+from pydantic import BaseModel, ConfigDict
+
 from fartt.data import (
     Candle,
     DataProvider,
     Dividend,
+    Fundamentals,
     History,
     Listing,
     Split,
@@ -31,6 +34,15 @@ class UpdateResult(NamedTuple):
     new_candles: int  # Candles written by this update
     rebuilt: str | None  # Why the whole history was rewritten, if it was
     fetched: bool  # Whether the provider was asked at all
+
+
+class CachedFundamentals(BaseModel):
+    """A ticker's statements as the provider last gave them."""
+
+    model_config = ConfigDict(frozen=True)
+
+    fetched_at: datetime  # UTC, whole seconds
+    fundamentals: Fundamentals
 
 
 class NoHistory(Exception):
@@ -59,6 +71,7 @@ class StockCache:
     - `candles.csv`: `Date,Open,High,Low,Close,Volume`, ascending
     - `events.csv`: `Date,Type,Value`, `Type` being `dividend` or `split`
     - `listing.json`: the ticker's `Listing`
+    - `fundamentals.json`: its `CachedFundamentals`
 
     Updates hold an exclusive lock on the directory's sidecar `.lock` file
     and reads a shared one, so readers never see a half-written file.
@@ -189,6 +202,36 @@ class StockCache:
             _write_listing(directory, listing)
         return listing
 
+    def update_fundamentals(self, ticker: str) -> bool:
+        """
+        Ask the provider for the ticker's statements again once a session has
+        closed since they were last fetched, and say whether it was asked.
+        Provider errors propagate, and leave the cached file as it was.
+
+        """
+        ticker = normalise_ticker(ticker)
+        exchange = calendar_for(ticker)
+        with self._lock(ticker, fcntl.LOCK_EX) as directory:
+            path = directory / "fundamentals.json"
+            cached = _read_fundamentals(path)
+            if cached is not None and newest_closed_session(
+                exchange, cached.fetched_at
+            ) >= self.newest_closed_session(ticker):
+                return False
+            answer = CachedFundamentals(
+                fundamentals=self.provider.fundamentals(ticker),
+                fetched_at=self.clock().replace(microsecond=0),
+            )
+            temporary = directory / "fundamentals.json.tmp"
+            temporary.write_text(answer.model_dump_json(), encoding="utf-8")
+            os.replace(temporary, path)
+            return True
+
+    def fundamentals(self, ticker: str) -> CachedFundamentals | None:
+        """The ticker's cached statements, or `None` before their first fetch."""
+        with self._read_lock(ticker) as directory:
+            return _read_fundamentals(directory / "fundamentals.json")
+
     def _rebuild(self, ticker: str, reason: str) -> UpdateResult:
         listing = self.provider.listing(ticker)
         history = self.provider.history(ticker, None)
@@ -265,6 +308,12 @@ def _write_listing(directory: Path, listing: Listing) -> None:
     fields = listing._asdict() | {"first_trade": first_trade}
     temporary.write_text(json.dumps(fields), encoding="utf-8")
     os.replace(temporary, directory / "listing.json")
+
+
+def _read_fundamentals(path: Path) -> CachedFundamentals | None:
+    if not path.exists():
+        return None
+    return CachedFundamentals.model_validate_json(path.read_text(encoding="utf-8"))
 
 
 def _heal_tail(path: Path) -> None:
