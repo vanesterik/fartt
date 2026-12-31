@@ -78,8 +78,17 @@ STEPS: tuple[Step, ...] = (
         4,
         "Fundamental analysis",
         "Is the business sound and fairly valued?",
-        (),
-        "G",
+        (FUNDAMENTALS_TOOL, COMPANY_EVENTS_TOOL),
+        detail=(
+            "Report the margins, growth, debt and valuation, how old the figures "
+            "are, and each warning sign in `signs` with the numbers behind it. A "
+            "figure in `missing` is unknown, never zero and never bad. Empty "
+            '`signs` means "none of the rules fired", not "the stock is sound". '
+            "Then report the next earnings date, whether it's an estimate, the "
+            "sessions until it, and the ex-dividend dates. A report makes a stop "
+            "much less reliable, but doesn't say which way the stock will go. "
+            "Pass on each tool's `warning` and `note`."
+        ),
     ),
     Step(
         5,
@@ -139,7 +148,7 @@ STEPS: tuple[Step, ...] = (
         "Make the call and put it in the journal, so it is scored later.",
         (RECORD_TOOL,),
         detail=(
-            "Only now form a view: weigh the evidence of steps 1 and 5 to 7 by the "
+            "Only now form a view: weigh the evidence of steps 1 and 4 to 7 by the "
             "decision rules below, make the call, and record it."
         ),
     ),
@@ -169,6 +178,7 @@ TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
 REPORT_SECTIONS: tuple[str, ...] = (
     "The call",
     "Market and sector",
+    "Fundamentals and events",
     "Evidence for",
     "Evidence against",
     "The plan",
@@ -186,6 +196,12 @@ _REPORT_DETAILS = (
         "in the window, that none is scheduled, or what is unknown and why, "
         "with the `warning`."
     ),
+    (
+        "the main figures and how old they are; each warning sign, or that none "
+        "of the rules fired; how the fundamentals weighed in the call; the next "
+        "earnings date and how it weighed; the ex-dividend dates; what is stale, "
+        "failed or unknown, and why."
+    ),
     "each piece, with the tool it came from.",
     (
         "each piece, with the tool it came from; never left empty without saying "
@@ -195,7 +211,7 @@ _REPORT_DETAILS = (
         "the plan as accepted (shares, entry, stop, target, risk, "
         "reward-to-risk, valid until) or why there is none: refused, with the "
         "limit, or no room in the portfolio. With a plan, name the macro events "
-        "in its window."
+        "in its window and an earnings report inside the horizon."
     ),
     'each as "skipped: no tool yet (epic X)".',
     (
@@ -281,12 +297,21 @@ Don't fill it in from your own knowledge or from tools outside this server.
 {steps}
 
 ## Stale data
-Only the stock's own data stops a call: if a tool of step 5 returns \
+Only the stock's own price data stops a call: if a tool of step 5 returns \
 `is_current: false`, report it with the tool's warning and don't record a call \
 (`{RECORD_TOOL}` would refuse it anyway).
 A stale or missing market regime or sector ranking is reported with its warning \
 or note, and the call is still made. A stale regime that has a state is weighed \
 as of its `based_on`.
+The call is also still made without the fundamentals or the earnings date; don't \
+retry or look elsewhere:
+- `{FUNDAMENTALS_TOOL}` returns `is_current: false`: report the `warning` and \
+weigh the figures as of their date.
+- `{FUNDAMENTALS_TOOL}` fails: report the reason, say in the reasoning that the \
+fundamentals couldn't be judged, and record no `fundamentals` signal.
+- `{COMPANY_EVENTS_TOOL}` fails, or its `warning` says the earnings date is \
+unknown: report the reason, say in the reasoning that the earnings date is \
+unknown, and record no `earnings` signal.
 
 ## Decision rules
 - No `buy` while the weekly trend (`get_trend`'s `weekly.direction`) is \
@@ -307,6 +332,23 @@ it's never a reason for a `pass`, changes nothing about the plan's prices or \
 `valid_for`, and has no signal. A `buy`'s reasoning names each event in the \
 window and says why the entry still makes sense with it ahead, or says that \
 events are unknown. Unknown events or an overdue check never stop a call.
+- Fundamentals are evidence for or against, weighed with the rest. A `buy`'s \
+reasoning names each warning sign and says why the stock is worth buying despite \
+it. Good fundamentals alone are never a reason to `buy`; weak fundamentals can \
+be the main reason for a `pass`, as evidence pointing down. Every call that had \
+fundamentals to weigh records the `fundamentals` signal, `for` or `against` the \
+call.
+- Earnings inside the horizon, or an estimated date that may fall inside it (the \
+`warning` of `{COMPANY_EVENTS_TOOL}` says so), are evidence against a `buy`, not \
+a ban. A `buy`'s reasoning names the date and says why the stock is worth holding \
+through the report. Earnings are never the only reason for a `pass`: the \
+reasoning names other evidence too. Every such call records the `earnings` \
+signal: `against` on a `buy`, `for` on a `pass`.
+- Without such a warning, record no `earnings` signal: no earnings inside the \
+horizon is never evidence for a `buy`. Earnings change nothing about the plan's \
+prices or `valid_for`.
+- Ex-dividend dates are named and never count for or against a call. They have \
+no signal.
 - When in doubt, `pass`. A `buy` needs the evidence to clearly favour it, and \
 the reasoning must name what speaks against it.
 - Say what kind of `pass` it is, in the reasoning's first words; there are \

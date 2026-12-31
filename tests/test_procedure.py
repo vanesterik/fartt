@@ -57,9 +57,8 @@ def test_the_prompt_is_about_the_ticker() -> None:
 
 def test_steps_without_tools_are_reported_as_skipped_with_their_epic() -> None:
     # @AC1
-    for number, epic in [(3, "G"), (4, "G")]:
-        assert f"skipped: no tool yet (epic {epic})" in step_text(number)
-    for number in (1, 2, 5, 6, 7, 8):
+    assert "skipped: no tool yet (epic G)" in step_text(3)
+    for number in (1, 2, 4, 5, 6, 7, 8):
         assert "skipped: no tool yet" not in step_text(number)
     assert "epic F" not in PROMPT
     assert "epic H" not in PROMPT
@@ -204,6 +203,7 @@ def test_the_report_sections_are_named_in_order() -> None:
     assert REPORT_SECTIONS == (
         "The call",
         "Market and sector",
+        "Fundamentals and events",
         "Evidence for",
         "Evidence against",
         "The plan",
@@ -221,6 +221,8 @@ def test_procedure_tools_names_every_tool_the_prompt_uses() -> None:
         "get_market_regime",
         "get_macro_events",
         "get_sector_strength",
+        "get_fundamentals",
+        "get_events",
         "get_decisions",
         "get_trend",
         "get_indicators",
@@ -247,7 +249,7 @@ def test_the_plan_section_reports_the_plan_or_why_there_is_none() -> None:
 
 
 def test_the_prompt_stays_readable_in_one_go() -> None:
-    assert len(PROMPT.split()) < 1500
+    assert len(PROMPT.split()) < 2000
 
 
 @pytest.mark.parametrize(
@@ -328,7 +330,133 @@ def test_the_report_says_how_the_market_weighed() -> None:
 
 
 def test_the_view_weighs_the_market_too() -> None:
-    assert "the evidence of steps 1 and 5 to 7" in step_text(8)
+    assert "the evidence of steps 1 and 4 to 7" in step_text(8)
+
+
+def test_step_4_reads_the_fundamentals_then_the_events() -> None:
+    # @AC1
+    assert STEPS[3].tools == ("get_fundamentals", "get_events")
+    assert STEPS[3].epic is None
+    text = step_text(4)
+    assert (
+        'Call `get_fundamentals(ticker="ASML.AS")`, then '
+        '`get_events(ticker="ASML.AS")`.' in text
+    )
+    assert "how old the figures are" in text
+    assert "each warning sign in `signs` with the numbers behind it" in text
+    assert "whether it's an estimate, the sessions until it" in text
+    assert "the ex-dividend dates" in text
+    assert "doesn't say which way the stock will go" in text
+    assert "Pass on each tool's `warning` and `note`" in text
+
+
+def test_step_4_reads_missing_figures_and_no_signs_for_what_they_are() -> None:
+    # @AC2
+    text = step_text(4)
+    assert "`missing` is unknown, never zero and never bad" in text
+    assert '"none of the rules fired", not "the stock is sound"' in text
+
+
+def test_fundamentals_are_evidence_and_no_warning_sign_is_a_ban() -> None:
+    # @AC2
+    rules = section("Decision rules")
+    rule = rules[rules.index("- Fundamentals are") : rules.index("- Earnings inside")]
+    assert "evidence for or against, weighed with the rest" in rule
+    assert "names each warning sign" in rule
+    assert "why the stock is worth buying despite it" in rule
+    assert "Good fundamentals alone are never a reason to `buy`" in rule
+    assert "the main reason for a `pass`, as evidence pointing down" in rule
+    assert "Every call that had fundamentals to weigh records" in rule
+    assert "`fundamentals` signal, `for` or `against` the call" in rule
+    assert TOOL_SIGNALS["get_fundamentals"] == ("fundamentals",)
+    assert rules.count("the one hard rule") == 1
+
+
+def test_earnings_inside_the_horizon_are_evidence_against_a_buy() -> None:
+    # @AC3
+    rules = section("Decision rules")
+    rule = rules[
+        rules.index("- Earnings inside") : rules.index("- Without such a warning")
+    ]
+    assert "an estimated date that may fall inside it" in rule
+    assert "evidence against a `buy`, not a ban" in rule
+    assert "why the stock is worth holding through the report" in rule
+    assert "never the only reason for a `pass`" in rule
+    assert "Every such call records the `earnings` signal" in rule
+    assert "`against` on a `buy`, `for` on a `pass`" in rule
+    assert TOOL_SIGNALS["get_events"] == ("earnings",)
+
+
+def test_no_earnings_ahead_is_no_evidence_and_the_plan_stays() -> None:
+    # @AC3 @AC4
+    rules = section("Decision rules")
+    rule = rules[
+        rules.index("- Without such a warning") : rules.index("- Ex-dividend dates")
+    ]
+    assert "record no `earnings` signal" in rule
+    assert "never evidence for a `buy`" in rule
+    assert "Earnings change nothing about the plan's prices or `valid_for`" in rule
+
+
+def test_ex_dividend_dates_are_named_and_never_weighed() -> None:
+    # @AC4
+    rules = section("Decision rules")
+    assert "Ex-dividend dates are named and never count for or against a call" in rules
+    assert "They have no signal" in rules
+
+
+@pytest.mark.parametrize(
+    ("case", "says"),
+    [
+        (
+            "`get_fundamentals` returns `is_current: false`",
+            ["report the `warning`", "weigh the figures as of their date"],
+        ),
+        (
+            "`get_fundamentals` fails",
+            [
+                "report the reason",
+                "the fundamentals couldn't be judged",
+                "record no `fundamentals` signal",
+            ],
+        ),
+        (
+            "`get_events` fails, or its `warning` says the earnings date is unknown",
+            [
+                "report the reason",
+                "in the reasoning that the earnings date is unknown",
+                "record no `earnings` signal",
+            ],
+        ),
+    ],
+)
+def test_missing_fundamentals_or_events_never_stop_a_call(
+    case: str, says: list[str]
+) -> None:
+    # @AC5
+    stale = section("Stale data")
+    assert "Only the stock's own price data stops a call" in stale
+    assert "still made without the fundamentals or the earnings date" in stale
+    assert "don't retry or look elsewhere" in stale
+    (line,) = [line for line in stale.splitlines() if line.startswith(f"- {case}")]
+    for text in says:
+        assert text in line
+
+
+def test_the_report_has_the_fundamentals_and_events() -> None:
+    # @AC6
+    report = section("Report")
+    text = report[
+        report.index("**Fundamentals and events**") : report.index("**Evidence for**")
+    ]
+    assert "the main figures and how old they are" in text
+    assert "each warning sign, or that none of the rules fired" in text
+    assert "how the fundamentals weighed" in text
+    assert "the next earnings date and how it weighed" in text
+    assert "the ex-dividend dates" in text
+    assert "what is stale, failed or unknown, and why" in text
+    plan = report[report.index("**The plan**") : report.index("**Skipped steps**")]
+    assert "an earnings report inside the horizon" in plan
 
 
 CHECKIN = checkin_prompt()
