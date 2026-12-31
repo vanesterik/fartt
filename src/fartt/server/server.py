@@ -18,12 +18,16 @@ from fartt.company_events import StockEvents, calculate_stock_events
 from fartt.config_file import ConfigFileError
 from fartt.data import (
     FX_SUFFIX,
+    MARKET_CURRENCIES,
     SUFFIX_CALENDARS,
     Candle,
     Dividend,
     Listing,
+    MarketName,
     NoStatements,
     ProviderUnavailable,
+    ScreenedStock,
+    ScreenFilters,
     Sector,
     Split,
     UnknownTicker,
@@ -80,7 +84,6 @@ from fartt.market_config import (
     load_market_config,
 )
 from fartt.market_regime import (
-    MarketName,
     MarketRegime,
     RegimeStamp,
     RegimeSummary,
@@ -130,7 +133,13 @@ from fartt.risk_config import (
     load_risk_config,
 )
 from fartt.scoring import RATE_DECIMALS, Unscorable, score_call, score_plan
-from fartt.screen_config import SCREEN_FILE, ScreenConfig, load_screen_config
+from fartt.screen import MAX_STOCKS, MarketScreen, calculate_screen
+from fartt.screen_config import (
+    SCREEN_FILE,
+    ScreenConfig,
+    ScreenThresholds,
+    load_screen_config,
+)
 from fartt.sector_strength import (
     IndexReturn,
     NoIndexReturn,
@@ -224,6 +233,9 @@ INSTRUCTIONS = (
     "get_sector_strength ranks the sectors of a stock's market by their "
     "return against its index and puts the stock beside its sector: it's "
     "context, the rank doesn't forecast returns. "
+    "screen lists the US and European stocks that pass the operator's "
+    "thresholds, the strongest past year first: passing is a reason to analyse "
+    "a stock, not to buy it, and a high past return isn't a forecast. "
     "get_macro_events names the scheduled rate decisions and US figures in the "
     "window a new order could fill in: name them, they count neither for nor "
     "against a call. "
@@ -484,6 +496,22 @@ class SectorStrengthResult(BaseModel):
     warning: str | None = Field(default=None, description="What's stale, if anything.")
     note: str | None = Field(
         default=None, description="Why something about the stock is null."
+    )
+
+
+class ScreenResult(BaseModel):
+    thresholds: ScreenThresholds = Field(description="The operator's, in force.")
+    source: str = Field(description="Where the stocks and their figures come from.")
+    fetched_at: datetime = Field(description="When they were asked for, UTC.")
+    markets: dict[MarketName, MarketScreen] = Field(
+        description="The markets asked for, us first."
+    )
+    warning: str | None = Field(
+        default=None,
+        description="A market that couldn't be screened, or an old exchange rate.",
+    )
+    note: str | None = Field(
+        default=None, description="How many more passed, or that nothing did."
     )
 
 
@@ -1867,6 +1895,127 @@ def _sector_strength(
     )
 
 
+_MARKET_LABELS: dict[MarketName, str] = {"us": "US", "europe": "European"}
+
+
+def _screen(
+    cache: StockCache,
+    config: ScreenConfig,
+    market: MarketName | None,
+    sector: Sector | None,
+) -> ScreenResult:
+    """screen's work; see the tool."""
+    tool = "screen"
+    thresholds = config.thresholds
+    fetched_at = cache.clock().astimezone(UTC).replace(microsecond=0)
+    pairs = {
+        currency: pair
+        for currencies in MARKET_CURRENCIES.values()
+        for currency in currencies
+        if (pair := fx_pair(currency)) is not None
+    }
+    _, unlisted = _update_all(tool, cache, pairs.values())
+    reader = _CachedReader(tool, cache)
+    rates = {"EUR": 1.0}
+    rate_sessions: dict[str, date] = {}
+    for currency, pair in pairs.items():
+        candles = [] if pair in unlisted else reader.candles(pair)
+        if candles:
+            rates[currency] = round(candles[-1].close, RATE_DECIMALS)
+            rate_sessions[currency] = candles[-1].date
+
+    filters = ScreenFilters(
+        min_market_cap={
+            currency: thresholds.min_market_cap * rate
+            for currency, rate in rates.items()
+        },
+        require_profit=thresholds.require_profit,
+        max_net_debt_to_ebitda=thresholds.max_net_debt_to_ebitda,
+        sector=sector,
+    )
+    # Both markets, whatever is asked for: a company listed in both is shown
+    # by one listing.
+    found: dict[MarketName, list[ScreenedStock]] = {}
+    missing: dict[MarketName, str] = {}
+    for name, currencies in MARKET_CURRENCIES.items():
+        unrated = [currency for currency in currencies if currency not in rates]
+        if unrated:
+            pair = pairs[unrated[0]]
+            reason = unlisted.get(pair, "the data provider is unreachable")
+            missing[name] = f"no EUR/{unrated[0]} rate is cached; {reason}"
+            continue
+        try:
+            found[name] = cache.provider.screen(name, filters)
+        except ProviderUnavailable as error:
+            logger.warning(f"{tool} {name}: {error}")
+            missing[name] = str(error).rstrip(".")
+
+    could_not = [
+        f"The {_MARKET_LABELS[name]} market couldn't be screened: {reason}."
+        for name, reason in missing.items()
+    ]
+    if not found:
+        raise ToolError(
+            " ".join(
+                ["Neither market could be screened.", *could_not, "Try again later."]
+            )
+        )
+
+    screens = calculate_screen(found, thresholds, rates)
+    asked: list[MarketName] = [market] if market else list(MARKET_CURRENCIES)
+    markets: dict[MarketName, MarketScreen] = {
+        name: screens.get(name)
+        or MarketScreen(passed=None, without_debt_figure=None, stocks=None)
+        for name in asked
+    }
+
+    warnings: list[str] = []
+    for sentence, name in zip(could_not, missing, strict=True):
+        warnings.extend([sentence, "Try again later."])
+        if any(listed in found for listed in asked):
+            other = _MARKET_LABELS["us" if name == "europe" else "europe"]
+            warnings.append(
+                f"Its listings weren't compared with the {other} ones, so a "
+                "company listed in both can show another listing than usual."
+            )
+    for name in found:
+        for currency in MARKET_CURRENCIES[name]:
+            if currency not in rate_sessions:  # EUR needs none
+                continue
+            newest = cache.newest_closed_session(pairs[currency])
+            if rate_sessions[currency] < newest:
+                warnings.append(
+                    f"The EUR/{currency} rate is from {rate_sessions[currency]}, "
+                    f"not from {newest}, the newest closed session."
+                )
+
+    logger.info(f"{tool}: " + ", ".join(f"{m} {s.passed}" for m, s in screens.items()))
+    return ScreenResult(
+        thresholds=thresholds,
+        source="Yahoo Finance",
+        fetched_at=fetched_at,
+        markets=markets,
+        warning=" ".join(warnings) or None,
+        note=_screen_note(markets),
+    )
+
+
+def _screen_note(markets: Mapping[MarketName, MarketScreen]) -> str | None:
+    sentences: list[str] = []
+    for name, screen in markets.items():
+        label = _MARKET_LABELS[name]
+        if screen.passed == 0:
+            sentences.append(f"Nothing passed in the {label} market.")
+        elif screen.passed is not None and screen.passed > MAX_STOCKS:
+            sentences.append(
+                f"{screen.passed} companies passed in the {label} market; the "
+                f"{MAX_STOCKS} with the highest one-year return are listed, so "
+                f"{screen.passed - MAX_STOCKS} more passed. A sector narrows the "
+                "list."
+            )
+    return " ".join(sentences) or None
+
+
 # A company that reports twice a year has published newer figures by then.
 MAX_INCOME_AGE_DAYS = 305
 
@@ -2500,6 +2649,26 @@ def build_server(
         doesn't forecast returns, so it counts neither for nor against a buy.
         """
         return _sector_strength(cache, market_config, ticker)
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
+    def screen(
+        market: Annotated[
+            MarketName | None,
+            Field(description="us or europe; both when left out."),
+        ] = None,
+        sector: Annotated[
+            Sector | None,
+            Field(description="Only this sector; every sector when left out."),
+        ] = None,
+    ) -> ScreenResult:
+        """
+        Return a short list per market of stocks that pass the operator's
+        thresholds, the highest one-year return first. Passing is a reason to
+        analyse a stock, not to buy it, and a high past return isn't a forecast.
+        A bank or insurer isn't judged on debt. The thresholds are the
+        operator's and can't be changed here.
+        """
+        return _screen(cache, screen_config, market, sector)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def get_fundamentals(
