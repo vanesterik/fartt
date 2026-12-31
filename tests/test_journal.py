@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from fartt.journal import Journal, Signal
+from fartt.journal import SIGNALS, Journal, Signal
 from fartt.trade_plan import calculate_plan
 from tests.fakes import (
     RISK_CONFIG,
@@ -532,6 +532,19 @@ def test_a_journal_from_before_market_regime_reads_unchanged(tmp_path: Path) -> 
         Signal(name="atr", stance="for"),
         Signal(name="spread", stance="against"),
     ]
+    stored = Journal(tmp_path).append(decision_draft(signals=signals))
+    journal = Journal(tmp_path)
+    before = journal.path.read_bytes()
+
+    assert journal.decisions() == [stored]
+    assert journal.path.read_bytes() == before
+
+
+def test_a_journal_from_before_fundamentals_reads_unchanged(tmp_path: Path) -> None:
+    # @AC7
+    names = SIGNALS[:9]
+    assert names[-1] == "market_regime"
+    signals = [Signal.model_validate({"name": n, "stance": "for"}) for n in names]
     stored = Journal(tmp_path).append(decision_draft(signals=signals))
     journal = Journal(tmp_path)
     before = journal.path.read_bytes()
