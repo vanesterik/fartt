@@ -41,6 +41,7 @@ SECTOR_TOOL = "get_sector_strength"
 FUNDAMENTALS_TOOL = "get_fundamentals"
 COMPANY_EVENTS_TOOL = "get_events"
 SCREEN_TOOL = "screen"
+PROCEDURE_TOOL = "get_analysis_procedure"
 # Fixed, so returns in get_performance are comparable across calls; a plan's
 # position closes at its call's horizon, so call and trade cover one span.
 HORIZON = 20
@@ -406,6 +407,53 @@ accepted; the server refuses a buy without one. A `pass` has no plan.
 ## Report
 Report to the operator in these sections, in this order:
 {report}
+"""
+
+
+def opening_tools() -> set[str]:
+    """Every tool the opening names, as the server registers them."""
+    return {SCREEN_TOOL, PROCEDURE_TOOL}
+
+
+def opening_prompt() -> str:
+    """The prompt text for an analysis that names no stock."""
+    return f"""\
+Start an analysis from fartt's screen: show the operator the short list, suggest \
+one stock, and analyse the one they pick, with the server's tools only.
+
+## The steps
+1. Call `{SCREEN_TOOL}()`. Give it a `market` or `sector` only when the operator \
+asked for one.
+2. Show each market's list, a line per stock: rank, ticker, name, one-year return \
+(`return_1y`), "debt not judged" when `debt` is `not_judged`, and "open call, \
+#<id>" when `open_call` holds an id. Pass on the answer's `warning` and `note`. \
+Being on the list is a reason to analyse a stock, not to buy it.
+3. Suggest one stock and say why: the highest-ranked European stock without an \
+open call, else the highest-ranked US stock without one. Europe goes first \
+because trading there costs less.
+4. Ask which stock to analyse, and wait for the operator's answer. Analyse \
+nothing and record nothing before it. They may pick any stock, also one with an \
+open call: its analysis runs in full and records no call.
+5. Call `{PROCEDURE_TOOL}` with the stock they picked as `ticker`, and \
+`source="screen"` when it's on the list or among a listed stock's \
+`other_listings`, and `source="named"` when it isn't. Follow what it returns.
+
+For example (figures invented):
+
+Europe (62 passed)
+1 AAA.AS, AAA Group, +88%, open call, #14
+2 BBB.PA, BBB Industries, +71%
+US (241 passed)
+1 FFF, FFF Inc., +310%
+2 GGG, GGG Bancorp, +240%, debt not judged
+Suggestion: BBB.PA, the highest-ranked European stock without an open call.
+Which one shall I analyse?
+
+## Without a suggestion
+- Nothing passed, or every stock listed has an open call: say so, suggest \
+nothing, and ask the operator to name a stock or a sector.
+- `{SCREEN_TOOL}` fails: report the reason and ask the operator to name a stock.
+- Never choose or suggest a stock from your own knowledge.
 """
 
 

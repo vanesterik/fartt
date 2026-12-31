@@ -11,6 +11,8 @@ from fartt.procedure import (
     analysis_prompt,
     checkin_prompt,
     checkin_tools,
+    opening_prompt,
+    opening_tools,
     procedure_tools,
 )
 
@@ -636,3 +638,48 @@ def test_the_recording_names_the_source_to_pass() -> None:
     screened = analysis_prompt("ASML.AS", "screen")
     assert 'source="screen"' in screened
     assert 'source="named"' not in screened
+
+
+OPENING = opening_prompt()
+
+
+def test_the_opening_shows_the_screen_suggests_one_and_waits() -> None:
+    # @AC1
+    parts = [
+        "Call `screen()`",
+        "Show each market's list",
+        "Suggest one stock",
+        "wait for the operator's answer",
+        "Call `get_analysis_procedure`",
+    ]
+    positions = [OPENING.index(part) for part in parts]
+    assert positions == sorted(positions)
+    assert "only when the operator asked for" in OPENING
+    for shown in ("rank", "ticker", "name", "`return_1y`", "`debt`", "`open_call`"):
+        assert shown in OPENING
+    assert "`warning` and `note`" in OPENING
+    assert "Analyse nothing and record nothing before" in OPENING
+
+
+def test_the_opening_gives_the_rule_for_the_suggestion() -> None:
+    # @AC2
+    assert "the highest-ranked European stock without an open call" in OPENING
+    assert "else the highest-ranked US stock without one" in OPENING
+    assert "suggest nothing" in OPENING
+
+
+def test_the_opening_never_picks_from_the_agents_own_knowledge() -> None:
+    # @AC2
+    assert "`screen` fails: report the reason" in OPENING
+    assert "ask the operator to name a stock" in OPENING
+    assert "Never choose or suggest a stock from your own knowledge" in OPENING
+
+
+def test_the_opening_says_which_source_to_pass_on() -> None:
+    # @AC1
+    assert '`source="screen"` when it\'s on the list' in OPENING
+    assert "`other_listings`" in OPENING
+    assert '`source="named"` when it isn\'t' in OPENING
+    assert opening_tools() == {"screen", "get_analysis_procedure"}
+    for tool in opening_tools():
+        assert tool in OPENING

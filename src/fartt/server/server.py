@@ -125,7 +125,12 @@ from fartt.positions import (
     position_state,
     settle_plan,
 )
-from fartt.procedure import HORIZON, analysis_prompt, checkin_prompt
+from fartt.procedure import (
+    HORIZON,
+    analysis_prompt,
+    checkin_prompt,
+    opening_prompt,
+)
 from fartt.risk_config import (
     RISK_FILE,
     Costs,
@@ -259,7 +264,12 @@ INSTRUCTIONS = (
     "per market regime, per source of the stock and per ticker; they are "
     "calls, not trades: no costs or position "
     "sizes. Its plans block reports the closed plans after costs, and its "
-    "gate whether the stage 1 gate is met. Before analysing a "
+    "gate whether the stage 1 gate is met. "
+    "When an analysis is asked for and no stock is named, call "
+    "get_analysis_procedure without a ticker, first, and follow what it "
+    "returns: it shows the screen's list and the operator picks the stock; "
+    "skip that only when the analyze_ticker prompt already gave you that text. "
+    "Before analysing a "
     "ticker, call get_analysis_procedure with it, first, and follow what it "
     "returns step by step, ending in a call; skip that only when the "
     "analyze_ticker prompt already gave you the procedure. "
@@ -283,10 +293,15 @@ TICKER_FORMAT = (
     "Euronext suffixes " + ", ".join(s for s in SUFFIX_CALENDARS if s) + "."
 )
 
-# The ticker argument of the analyze_ticker prompt and get_analysis_procedure.
+# The ticker argument of the tools and prompts that take one stock.
 TICKER_ARGUMENT = (
     "One stock in Yahoo's format: AAPL for a US listing, ASML.AS for "
     "Euronext Amsterdam."
+)
+# The same for the analyze_ticker prompt and get_analysis_procedure, which can
+# start without a stock.
+OPTIONAL_TICKER_ARGUMENT = (
+    f"{TICKER_ARGUMENT} Leave it out to start from the screen's list."
 )
 
 MIN_HORIZON = 5
@@ -979,11 +994,18 @@ class CheckinProcedureResult(BaseModel):
 
 
 class ProcedureResult(BaseModel):
-    ticker: str = Field(description="The ticker, normalised to Yahoo's format.")
+    ticker: str | None = Field(
+        description=(
+            "The ticker, normalised to Yahoo's format; null for the opening, "
+            "without a ticker."
+        )
+    )
     procedure: str = Field(
         description=(
             "The analysis procedure for this ticker, the text the analyze_ticker "
-            "prompt gives: follow its steps in order and report in its sections."
+            "prompt gives: follow its steps in order and report in its sections. "
+            "Without a ticker, the text shows the screen and lets the operator "
+            "pick a stock."
         )
     )
 
@@ -2362,6 +2384,13 @@ def _analysable_ticker(ticker: str) -> str:
     raise NotAnalysable(f"{reason} {TICKER_FORMAT}")
 
 
+def _given(ticker: str | None) -> str | None:
+    """`ticker` as typed, or None when it's missing or blank: no stock named."""
+    if ticker is None or not ticker.strip():
+        return None
+    return ticker
+
+
 def _prompt_ticker(ticker: str) -> str:
     """
     `_analysable_ticker` for the prompt: a refusal is an `MCPError`
@@ -3527,7 +3556,9 @@ def build_server(
         annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
     )
     def get_analysis_procedure(
-        ticker: Annotated[str, Field(description=TICKER_ARGUMENT)],
+        ticker: Annotated[
+            str | None, Field(description=OPTIONAL_TICKER_ARGUMENT)
+        ] = None,
         source: Annotated[
             Source,
             Field(
@@ -3542,9 +3573,15 @@ def build_server(
         Return fartt's analysis procedure for one ticker: the steps, the
         decision rules and the report's sections. Call it before analysing
         the ticker and follow it step by step, ending in a recorded call.
+        Without a ticker, the text shows the screen and lets the operator
+        pick a stock; source only matters with a ticker.
         """
+        given = _given(ticker)
+        if given is None:
+            logger.info("get_analysis_procedure without a ticker")
+            return ProcedureResult(ticker=None, procedure=opening_prompt())
         try:
-            normalised = _analysable_ticker(ticker)
+            normalised = _analysable_ticker(given)
         except NotAnalysable as error:
             raise ToolError(str(error)) from error
         logger.info(f"get_analysis_procedure {normalised}")
@@ -3582,13 +3619,19 @@ def build_server(
         title="Analyse a ticker",
         description=(
             "Analyse one stock by fartt's eight-step procedure, in order, "
-            "ending in a buy or pass call recorded in the journal."
+            "ending in a buy or pass call recorded in the journal. Without a "
+            "ticker, show the screen and let the operator pick a stock."
         ),
     )
     def analyze_ticker(
-        ticker: Annotated[str, Field(description=TICKER_ARGUMENT)],
+        ticker: Annotated[
+            str | None, Field(description=OPTIONAL_TICKER_ARGUMENT)
+        ] = None,
     ) -> str:
-        return analysis_prompt(_prompt_ticker(ticker))
+        given = _given(ticker)
+        if given is None:
+            return opening_prompt()
+        return analysis_prompt(_prompt_ticker(given))
 
     @server.prompt(
         name="daily_checkin",
