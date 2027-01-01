@@ -19,6 +19,7 @@ No MCP tool resets the switch, and the analysis session has no shell.
 import argparse
 import json
 import sys
+from collections.abc import Mapping, Sequence
 from datetime import date
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -28,6 +29,7 @@ from fartt.data import (
     CompanyEvents,
     Fundamentals,
     History,
+    IndustryListing,
     Listing,
     MarketName,
     ProviderUnavailable,
@@ -69,6 +71,14 @@ class _Offline:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 
     def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
+        raise ProviderUnavailable("The kill switch reset uses cached data only")
+
+    def industry_listings(
+        self,
+        market: MarketName,
+        industries: Sequence[str],
+        min_market_cap: Mapping[str, float],
+    ) -> list[IndustryListing]:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 
 

@@ -1,6 +1,8 @@
+import functools
 import math
 import numbers
-from collections.abc import Callable, Generator, Iterator, Mapping
+import re
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from typing import Any, Protocol
@@ -13,6 +15,7 @@ from yfinance.exceptions import YFPricesMissingError, YFTickerMissingError
 from fartt.data.provider import (
     NoStatements,
     ProviderUnavailable,
+    UnknownIndustry,
     UnknownTicker,
     UnsupportedExchange,
 )
@@ -31,6 +34,7 @@ from fartt.data.types import (
     Fundamentals,
     History,
     IncomeStatement,
+    IndustryListing,
     Listing,
     MarketName,
     Quote,
@@ -388,6 +392,30 @@ class YFinanceProvider:
             stocks.append(_screened_stock(symbol, row, debt))
         return sorted(stocks, key=lambda stock: stock.ticker)
 
+    def industry_listings(
+        self,
+        market: MarketName,
+        industries: Sequence[str],
+        min_market_cap: Mapping[str, float],
+    ) -> list[IndustryListing]:
+        names = _industry_names()
+        unknown = [key for key in industries if key not in names]
+        if unknown:
+            raise UnknownIndustry(
+                f"Yahoo's search has no industry '{', '.join(unknown)}'"
+            )
+        rows = self._screened(
+            [
+                _market_clause(market, min_market_cap),
+                _one_of("industry", [names[key] for key in industries]),
+            ]
+        )
+        return [
+            _industry_listing(symbol, row)
+            for symbol, row in sorted(rows.items())
+            if _in_universe(symbol)
+        ]
+
     def _screened(self, clauses: list[EquityQuery]) -> dict[str, dict[str, Any]]:
         """Every row of one query, by symbol, read page by page."""
         query = _both(*clauses)
@@ -416,17 +444,38 @@ class YFinanceProvider:
             ) from error
 
 
-def _screen_clauses(market: MarketName, filters: ScreenFilters) -> list[EquityQuery]:
-    exchanges = [
-        _both(
-            EquityQuery("eq", ["exchange", *codes])
-            if len(codes) == 1
-            else EquityQuery("is-in", ["exchange", *codes]),
-            EquityQuery("gte", ["intradaymarketcap", filters.min_market_cap[currency]]),
+def _market_clause(
+    market: MarketName, min_market_cap: Mapping[str, float]
+) -> EquityQuery:
+    """The market's exchanges, each with the floor of its currency."""
+    return _either(
+        *(
+            _both(
+                _one_of("exchange", codes),
+                EquityQuery("gte", ["intradaymarketcap", min_market_cap[currency]]),
+            )
+            for currency, codes in _EXCHANGES[market].items()
         )
-        for currency, codes in _EXCHANGES[market].items()
-    ]
-    clauses = [_either(*exchanges)]
+    )
+
+
+def _one_of(field: str, values: Sequence[str]) -> EquityQuery:
+    return EquityQuery("eq" if len(values) == 1 else "is-in", [field, *values])
+
+
+@functools.cache
+def _industry_names() -> dict[str, str]:
+    """The search's name of each of Yahoo's `industryKey`s."""
+    by_sector = EquityQuery("eq", ["sector", "Technology"]).valid_values["industry"]
+    return {
+        re.sub("[^a-z0-9]+", "-", name.lower()): name
+        for names in by_sector.values()
+        for name in names
+    }
+
+
+def _screen_clauses(market: MarketName, filters: ScreenFilters) -> list[EquityQuery]:
+    clauses = [_market_clause(market, filters.min_market_cap)]
     if filters.require_profit:
         clauses.append(_above("netincomeis.lasttwelvemonths", 0))
     if filters.sector is not None:
@@ -471,6 +520,17 @@ def _screened_stock(
         average_200d=_positive(row.get("twoHundredDayAverage")),
         return_1y=None if change is None else change / 100,
         debt=debt,
+    )
+
+
+def _industry_listing(symbol: str, row: dict[str, Any]) -> IndustryListing:
+    return IndustryListing(
+        ticker=symbol,
+        name=_text(row.get("longName")),
+        currency=_text(row.get("currency")),
+        price=_positive(row.get("regularMarketPrice")),
+        market_cap=_positive(row.get("marketCap")),
+        average_volume_3m=_number(row.get("averageDailyVolume3Month")),
     )
 
 
