@@ -168,6 +168,10 @@ class BalanceSheet(_Statement):
     current_assets: float | None = None
     current_liabilities: float | None = None
     total_debt: float | None = None
+    # Outstanding at that date, which Yahoo restates for later splits.
+    ordinary_shares: float | None = None
+    # With short-term investments, or plain cash when that line is missing.
+    cash: float | None = None
 
 
 class Fundamentals(_Statement):
