@@ -165,11 +165,21 @@ def _candidate(
     )
 
 
+def listing_preference(
+    currency: str, turnover: float, ticker: str
+) -> tuple[bool, float, str]:
+    """
+    The key whose minimum is the listing that stands for a company: the most
+    traded euro one, else the most traded one.
+
+    """
+    return (currency != "EUR", -turnover, ticker)
+
+
 def _preferred(listings: list[_Listing]) -> _Listing:
-    # The most traded euro listing, else the most traded one.
     return min(
         listings,
-        key=lambda x: (x.currency != "EUR", -x.turnover, x.stock.ticker),
+        key=lambda x: listing_preference(x.currency, x.turnover, x.stock.ticker),
     )
 
 
