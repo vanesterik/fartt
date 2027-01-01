@@ -3,7 +3,7 @@ import fcntl
 import json
 import os
 from collections import deque
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Callable, Collection, Generator, Iterable
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -140,6 +140,8 @@ class StockCache:
                 or not (directory / "listing.json").exists()
             ):
                 return self._rebuild(ticker, reason="cache files incomplete")
+            if (directory / REBUILDING).exists():
+                return self._rebuild(ticker, reason="rebuild interrupted")
             last = cached[-1]
             exchange = calendar_for(ticker)
             since = publishing_since(exchange, last.date)
@@ -149,9 +151,14 @@ class StockCache:
                 return UpdateResult(0, None, False)
 
             history = self.provider.history(ticker, since)
-            reason = _rebuild_reason(last, history)
+            held = _cached_split_dates(directory / "events.csv")
+            reason = _rebuild_reason(last, history, held)
             if reason is not None:
-                return self._rebuild(ticker, reason)
+                # Splits the cached candles should show already and don't.
+                late = any(
+                    s.date <= last.date and s.date not in held for s in history.splits
+                )
+                return self._rebuild(ticker, reason, late)
             if not history.candles:
                 # The window holds the last cached candle, so an answer
                 # without any is no answer.
@@ -261,10 +268,10 @@ class StockCache:
         with self._read_lock(ticker) as directory:
             return _read_fundamentals(directory / "fundamentals.json")
 
-    def _rebuild(self, ticker: str, reason: str) -> UpdateResult:
+    def _rebuild(self, ticker: str, reason: str, late: bool = False) -> UpdateResult:
         listing = self.provider.listing(ticker)
         history = self.provider.history(ticker, None)
-        self._write_all(ticker, listing, history)
+        self._write_all(ticker, listing, history, late)
         return UpdateResult(len(history.candles), reason, True)
 
     def _fetch_all(self, ticker: str) -> tuple[Listing, History]:
@@ -296,29 +303,45 @@ class StockCache:
         with self._lock(ticker, fcntl.LOCK_SH):
             yield directory
 
-    def _write_all(self, ticker: str, listing: Listing, history: History) -> None:
+    def _write_all(
+        self,
+        ticker: str,
+        listing: Listing,
+        history: History,
+        late: bool = False,
+    ) -> None:
         # Each file goes to a temporary sibling first and is swapped in
         # whole. Candles go last: until they are swapped in, the previous
         # last candle stands, so the next update sees the same split or
-        # amendment and rebuilds again.
+        # amendment and rebuilds again. A `late` split, dated on or before
+        # that candle, would not be seen again, and the cache can be current
+        # by then, so a marker stands until every file is in.
         directory = self.directory(ticker)
+        if late:
+            (directory / REBUILDING).touch()
         _replace(directory / "events.csv", EVENT_COLUMNS, _event_rows(history))
         _write_listing(directory, listing)
         _replace(
             directory / "candles.csv", CANDLE_COLUMNS, map(_candle_row, history.candles)
         )
+        (directory / REBUILDING).unlink(missing_ok=True)
 
+
+# In a ticker's folder while a rebuild that has to finish is being written.
+REBUILDING = "rebuilding"
 
 # Prices that differ by less than this (relatively) are the same price.
 _PRICE_TOLERANCE = 1e-6
 
 
-def _rebuild_reason(last: Candle, history: History) -> str | None:
+def _rebuild_reason(
+    last: Candle, history: History, held: Collection[date]
+) -> str | None:
     # Any change to a cached price rebuilds: a split rescales every earlier
     # candle, and small-ratio splits sit too close to real revisions for a
     # threshold to tell them apart. Volume revisions don't count.
     for split in history.splits:
-        if split.date > last.date:
+        if split.date > last.date or split.date not in held:
             return (
                 f"split on {split.date.isoformat()} ({split.ratio} new shares per old)"
             )
@@ -329,6 +352,16 @@ def _rebuild_reason(last: Candle, history: History) -> str | None:
     ):
         return "last candle amended"
     return None
+
+
+def _cached_split_dates(path: Path) -> set[date]:
+    # Read under the caller's lock, which `events` would wait for.
+    with path.open(newline="", encoding="utf-8") as file:
+        return {
+            date.fromisoformat(row["Date"])
+            for row in csv.DictReader(file)
+            if row["Type"] == SPLIT
+        }
 
 
 def _write_listing(directory: Path, listing: Listing) -> None:
