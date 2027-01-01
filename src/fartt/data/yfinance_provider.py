@@ -1,6 +1,6 @@
 import math
 import numbers
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from typing import Any, Protocol
@@ -93,22 +93,32 @@ _STEP = 225  # Pages overlap: Yahoo's order shifts a little between requests
 _NET_DEBT = "netdebtebitda.lasttwelvemonths"
 _EBITDA = "ebitda.lasttwelvemonths"
 
-# Each statement field and the line of Yahoo's it is read from.
+# Each statement field and the lines of Yahoo's it is read from, the first one
+# holding a number.
 _INCOME_LINES = {
-    "revenue": "Total Revenue",
-    "gross_profit": "Gross Profit",
-    "operating_income": "Operating Income",
-    "ebit": "EBIT",
-    "ebitda": "Normalized EBITDA",
-    "interest_expense": "Interest Expense",
-    "net_income": "Net Income Common Stockholders",
+    "revenue": ("Total Revenue",),
+    "gross_profit": ("Gross Profit",),
+    "operating_income": ("Operating Income",),
+    "ebit": ("EBIT",),
+    "ebitda": ("Normalized EBITDA",),
+    "interest_expense": ("Interest Expense",),
+    "net_income": ("Net Income Common Stockholders",),
 }
-_CASH_FLOW_LINES = {"operating": "Operating Cash Flow", "free": "Free Cash Flow"}
+_CASH_FLOW_LINES = {
+    "operating": ("Operating Cash Flow",),
+    "free": ("Free Cash Flow",),
+}
 _BALANCE_SHEET_LINES = {
-    "equity": "Common Stock Equity",
-    "current_assets": "Current Assets",
-    "current_liabilities": "Current Liabilities",
-    "total_debt": "Total Debt",
+    "equity": ("Common Stock Equity",),
+    "current_assets": ("Current Assets",),
+    "current_liabilities": ("Current Liabilities",),
+    "total_debt": ("Total Debt",),
+    # Not "Share Issued", which includes treasury shares.
+    "ordinary_shares": ("Ordinary Shares Number",),
+    "cash": (
+        "Cash Cash Equivalents And Short Term Investments",
+        "Cash And Cash Equivalents",
+    ),
 }
 
 
@@ -482,16 +492,27 @@ def _trailing(read: Callable[[], pd.DataFrame]) -> pd.DataFrame:
         return pd.DataFrame()
 
 
-def _periods(frame: pd.DataFrame, lines: dict[str, str]) -> list[dict[str, Any]]:
+def _periods(
+    frame: pd.DataFrame, lines: Mapping[str, tuple[str, ...]]
+) -> list[dict[str, Any]]:
     # A frame has Yahoo's lines as its index and the period ends as columns. A
     # column without a single mapped value isn't a period.
     periods: list[dict[str, Any]] = []
     for position, ends in enumerate(pd.DatetimeIndex(frame.columns)):
         column = {str(label): value for label, value in frame.iloc[:, position].items()}
-        figures = {field: _number(column.get(label)) for field, label in lines.items()}
+        figures = {
+            field: _first_number(column, labels) for field, labels in lines.items()
+        }
         if any(value is not None for value in figures.values()):
             periods.append({"ends": ends.date(), **figures})
     return sorted(periods, key=lambda period: period["ends"])
+
+
+def _first_number(
+    column: Mapping[str, object], labels: tuple[str, ...]
+) -> float | None:
+    numbers_ = (_number(column.get(label)) for label in labels)
+    return next((number for number in numbers_ if number is not None), None)
 
 
 def _number(value: object) -> float | None:

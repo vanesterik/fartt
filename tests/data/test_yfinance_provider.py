@@ -540,6 +540,8 @@ def sheet(ends: list[str], values: list[float]) -> pd.DataFrame:
         "Current Assets",
         "Current Liabilities",
         "Total Debt",
+        "Ordinary Shares Number",
+        "Cash Cash Equivalents And Short Term Investments",
     ]
     return statement(
         {label: [v + i for v in values] for i, label in enumerate(labels)}, ends
@@ -581,6 +583,8 @@ def a_sheet(ends: date, base: float) -> BalanceSheet:
         current_assets=base + 1,
         current_liabilities=base + 2,
         total_debt=base + 3,
+        ordinary_shares=base + 4,
+        cash=base + 5,
     )
 
 
@@ -611,6 +615,24 @@ def test_fundamentals_maps_the_statements_oldest_first() -> None:
             a_sheet(date(2026, 9, 30), 700.0),
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("with_investments", "cash"), [(20.0, 20.0), (float("nan"), 7.0), (None, 7.0)]
+)
+def test_cash_falls_back_to_plain_cash(
+    with_investments: float | None, cash: float
+) -> None:
+    lines = {"Common Stock Equity": [5.0], "Cash And Cash Equivalents": [7.0]}
+    if with_investments is not None:
+        lines["Cash Cash Equivalents And Short Term Investments"] = [with_investments]
+    frames = statements() | {"balance_sheet": statement(lines, ["2025-12-31"])}
+    provider, _ = provider_for(FakeTicker(info=INFO, **frames))
+
+    (sheet_,) = provider.fundamentals("ASML.AS").yearly_balance_sheets
+
+    assert sheet_.cash == cash
+    assert sheet_.ordinary_shares is None
 
 
 def test_a_missing_or_nan_line_is_none() -> None:

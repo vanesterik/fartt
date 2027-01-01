@@ -36,6 +36,11 @@ class UpdateResult(NamedTuple):
     fetched: bool  # Whether the provider was asked at all
 
 
+# Raise it when the provider reads more lines, so what was cached before is
+# fetched again.
+STATEMENTS_VERSION = 2
+
+
 class CachedFundamentals(BaseModel):
     """A ticker's statements as the provider last gave them."""
 
@@ -43,6 +48,7 @@ class CachedFundamentals(BaseModel):
 
     fetched_at: datetime  # UTC, whole seconds
     fundamentals: Fundamentals
+    version: int = 1  # A file without one is from before versions
 
 
 class NoHistory(Exception):
@@ -205,7 +211,8 @@ class StockCache:
     def update_fundamentals(self, ticker: str) -> bool:
         """
         Ask the provider for the ticker's statements again once a session has
-        closed since they were last fetched, and say whether it was asked.
+        closed since they were last fetched, or when they were cached by an
+        earlier version, and say whether it was asked.
         Provider errors propagate, and leave the cached file as it was.
 
         """
@@ -214,13 +221,17 @@ class StockCache:
         with self._lock(ticker, fcntl.LOCK_EX) as directory:
             path = directory / "fundamentals.json"
             cached = _read_fundamentals(path)
-            if cached is not None and newest_closed_session(
-                exchange, cached.fetched_at
-            ) >= self.newest_closed_session(ticker):
+            if (
+                cached is not None
+                and cached.version == STATEMENTS_VERSION
+                and newest_closed_session(exchange, cached.fetched_at)
+                >= self.newest_closed_session(ticker)
+            ):
                 return False
             answer = CachedFundamentals(
                 fundamentals=self.provider.fundamentals(ticker),
                 fetched_at=self.clock().replace(microsecond=0),
+                version=STATEMENTS_VERSION,
             )
             temporary = directory / "fundamentals.json.tmp"
             temporary.write_text(answer.model_dump_json(), encoding="utf-8")

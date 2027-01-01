@@ -19,6 +19,7 @@ from fartt.data import (
     UnsupportedExchange,
 )
 from fartt.stock_cache import (
+    STATEMENTS_VERSION,
     CachedFundamentals,
     NoHistory,
     StockCache,
@@ -533,7 +534,9 @@ def test_fundamentals_are_cached_with_the_time_they_were_fetched(
 
     assert cache.update_fundamentals("aapl") is True
     assert cache.fundamentals("AAPL") == CachedFundamentals(
-        fetched_at=DURING_SESSION, fundamentals=stock_fundamentals()
+        fetched_at=DURING_SESSION,
+        fundamentals=stock_fundamentals(),
+        version=STATEMENTS_VERSION,
     )
     assert (tmp_path / "stocks" / "AAPL" / "fundamentals.json").exists()
 
@@ -568,6 +571,41 @@ def test_a_failed_update_keeps_the_cached_fundamentals(
         cache.update_fundamentals("AAPL")
 
     assert cache.fundamentals("AAPL") == cached
+
+
+def as_before_the_version(cache: StockCache) -> None:
+    """Rewrite AAPL's cached statements as they were stored before #196."""
+    path = cache.directory("AAPL") / "fundamentals.json"
+    stored = json.loads(path.read_text())
+    del stored["version"]
+    path.write_text(json.dumps(stored))
+
+
+def test_statements_from_an_earlier_version_are_fetched_again(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    provider.statements["AAPL"] = stock_fundamentals()
+    cache.update_fundamentals("AAPL")
+    as_before_the_version(cache)
+
+    assert cache.update_fundamentals("AAPL") is True
+    assert cache.update_fundamentals("AAPL") is False
+
+
+def test_statements_from_an_earlier_version_are_kept_while_unreachable(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    provider.statements["AAPL"] = stock_fundamentals()
+    cache.update_fundamentals("AAPL")
+    as_before_the_version(cache)
+    provider.reachable = False
+
+    with pytest.raises(ProviderUnavailable):
+        cache.update_fundamentals("AAPL")
+
+    cached = cache.fundamentals("AAPL")
+    assert cached is not None
+    assert cached.fundamentals == stock_fundamentals()
 
 
 def test_fundamentals_of_an_uncached_ticker_are_none(
