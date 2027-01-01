@@ -1,9 +1,13 @@
 """The headlines of a stock, as pure functions."""
 
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
-from fartt.news import names_company
+from fartt.data import Article, CompanyNews
+from fartt.news import StockNews, calculate_news, names_company
 
+NOW = datetime(2026, 10, 29, 21, 0, tzinfo=UTC)
 ING = ("ING Groep N.V.", "INGA.AS")
 TARGET = ("Target Corporation", "TGT")
 BESI = ("BE Semiconductor Industries N.V.", "BESI.AS")
@@ -12,6 +16,18 @@ AIR_LIQUIDE = ("L'Air Liquide S.A.", "AI.PA")
 BANK_OF_AMERICA = ("Bank of America Corporation", "BAC")
 AHOLD = ("Koninklijke Ahold Delhaize N.V.", "AD.AS")
 LVMH = ("LVMH Moët Hennessy - Louis Vuitton, Société Européenne", "MC.PA")
+
+
+def article(title: str, age: timedelta, summary: str | None = None) -> Article:
+    return Article(title, summary, "Reuters", NOW - age, "https://example.com/a")
+
+
+def news(*articles: Article) -> StockNews:
+    return calculate_news(CompanyNews(ING[0], list(articles)), ING[1], NOW)
+
+
+def days(count: float) -> timedelta:
+    return timedelta(days=count)
 
 
 @pytest.mark.parametrize(
@@ -75,3 +91,150 @@ def test_a_headline_that_doesnt_name_the_company(
 @pytest.mark.parametrize("name", ["Groupe", "The", "INGA.AS"])
 def test_a_name_of_only_such_words_is_kept(name: str) -> None:
     assert names_company(f"{name} reports", name, "XX.PA")
+
+
+def test_the_groups_are_newest_first() -> None:  # @AC1 @AC2
+    result = news(
+        article("Banks rise", days(3)),
+        article("ING sells a unit", days(4)),
+        article("ING buys a unit", days(1), summary="A short one."),
+        article("Rates fall", days(2)),
+        article("An older one", days(31)),
+    )
+
+    assert [item.title for item in result.about_company] == [
+        "ING buys a unit",
+        "ING sells a unit",
+    ]
+    assert [item.title for item in result.other] == ["Rates fall", "Banks rise"]
+    assert result.about_company[0].model_dump(mode="json") == {
+        "title": "ING buys a unit",
+        "summary": "A short one.",
+        "source": "Reuters",
+        "published": "2026-10-28T21:00:00Z",
+        "link": "https://example.com/a",
+    }
+    assert result.window.model_dump(mode="json") == {
+        "start": "2026-09-29T21:00:00Z",
+        "end": "2026-10-29T21:00:00Z",
+        "covers_from": "2026-09-29T21:00:00Z",
+    }
+    assert result.left_out.model_dump() == {"about_company": 0, "other": 0}
+    assert result.note is None
+
+
+def test_what_isnt_listed_is_counted() -> None:  # @AC3
+    named = [article(f"ING item {n}", days(n)) for n in range(1, 19)]
+    rest = [article(f"Item {n}", days(n)) for n in range(1, 8)]
+
+    result = news(*named, *rest)
+
+    assert [i.title for i in result.about_company] == [
+        f"ING item {n}" for n in range(1, 16)
+    ]
+    assert [i.title for i in result.other] == [f"Item {n}" for n in range(1, 6)]
+    assert result.left_out.model_dump() == {"about_company": 3, "other": 2}
+
+
+def test_the_same_headline_is_shown_once_the_newest() -> None:  # @AC3
+    result = news(
+        article("ING rises", days(5)),
+        article("ING rises", days(2)),
+        article("ING rises", days(-1)),  # Not public yet
+    )
+
+    assert [i.published for i in result.about_company] == [NOW - days(2)]
+    assert result.left_out.about_company == 0
+
+
+def test_only_the_30_days_up_to_now_count() -> None:  # @AC4
+    second = timedelta(seconds=1)
+
+    result = news(
+        article("ING in a second", -second),
+        article("ING now", timedelta()),
+        article("ING at the start", days(30)),
+        article("ING before it", days(30) + second),
+    )
+
+    assert [i.title for i in result.about_company] == ["ING now", "ING at the start"]
+    assert result.left_out.about_company == 0
+
+
+@pytest.mark.parametrize(
+    ("articles", "older"),
+    [
+        ([], ""),
+        ([article("ING tomorrow", days(-1))], ""),
+        (
+            [article("ING long ago", days(90)), article("ING before", days(40))],
+            " Its newest older item is from 2026-09-19.",
+        ),
+    ],
+)
+def test_no_news_in_the_window(articles: list[Article], older: str) -> None:  # @AC5
+    result = news(*articles)
+
+    assert (result.about_company, result.other) == ([], [])
+    assert result.window.covers_from == result.window.start
+    assert result.note == (
+        f"Yahoo has no news for this stock in the last 30 days.{older} That "
+        "doesn't mean nothing happened."
+    )
+
+
+def test_a_note_when_no_headline_names_the_company() -> None:  # @AC6
+    result = news(article("Banks rise", days(3)), article("Old", days(31)))
+
+    assert result.note == (
+        "No headline names the company, so the items may not be about it."
+    )
+
+
+def test_a_list_that_doesnt_reach_back_30_days_says_so() -> None:  # @AC7
+    result = news(article("ING rises", days(1)), article("Banks rise", days(2)))
+
+    assert result.window.covers_from == NOW - days(2)
+    assert result.note == (
+        "Yahoo's list goes back only to 2026-10-27 21:00 UTC, so earlier news may "
+        "be missing."
+    )
+
+
+def test_both_notes_together() -> None:  # @AC6 @AC7
+    note = news(article("Banks rise", days(2))).note
+
+    assert note is not None
+    assert note.startswith("No headline names the company")
+    assert "goes back only to 2026-10-27" in note
+
+
+def test_a_long_summary_is_cut_at_a_word() -> None:  # @AC1
+    result = news(article("ING rises", days(1), summary="word " * 100))
+
+    summary = result.about_company[0].summary
+    assert summary is not None
+    assert len(summary) <= 200
+    assert summary.endswith("word...")
+
+
+def test_the_longest_items_still_fit() -> None:  # @AC3
+    def long(title: str, age: int) -> Article:
+        return Article(
+            f"{title} {age} " + "é" * 180,
+            "word " * 60,
+            "A publisher",
+            NOW - days(age),
+            "https://example.com/" + "a" * 260,
+        )
+
+    result = news(
+        *(long("ING", n) for n in range(1, 16)), *(long("Item", n) for n in range(1, 6))
+    )
+
+    shown = len(result.about_company) + len(result.other)
+    left = result.left_out.about_company + result.left_out.other
+    assert 0 < shown < 20
+    assert shown + left == 20
+    # The others go first.
+    assert result.other == []

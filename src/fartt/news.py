@@ -7,8 +7,23 @@ recognise is in `other` and counted, never hidden.
 
 """
 
+import json
 import re
+import textwrap
 import unicodedata
+from datetime import UTC, datetime, timedelta
+
+from pydantic import BaseModel, Field
+
+from fartt.data import Article, CompanyNews
+
+WINDOW_DAYS = 30
+MAX_ABOUT_COMPANY = 15
+MAX_OTHER = 5
+MAX_SUMMARY = 200
+# The items' share of the answer's 16,000 characters of JSON. Twenty usual ones
+# are about 10,000; the longest titles and links would go over.
+MAX_ITEMS_CHARS = 14_500
 
 
 def _words(text: str) -> frozenset[str]:
@@ -32,6 +47,150 @@ _GENERAL = _words(
     "real regional royal smart societe south southern standard super texas trade union "
     "united universal water west western world"
 )
+
+
+class NewsItem(BaseModel):
+    title: str = Field(description="The headline, as published.")
+    summary: str | None = Field(
+        description="The start of the article's summary, null without one."
+    )
+    source: str = Field(description="The publisher.")
+    published: datetime = Field(description="When it was published, UTC.")
+    link: str = Field(description="The article's page.")
+
+
+class NewsWindow(BaseModel):
+    start: datetime = Field(description="30 days before end, UTC.")
+    end: datetime = Field(description="The moment of the call, UTC.")
+    covers_from: datetime = Field(
+        description=(
+            "How far back the source's list goes inside the window: start, or the "
+            "oldest item when that is later."
+        )
+    )
+
+
+class LeftOut(BaseModel):
+    about_company: int = Field(description="More items that name the company.")
+    other: int = Field(description="More items that don't.")
+
+
+class StockNews(BaseModel):
+    window: NewsWindow = Field(description="The period looked at.")
+    about_company: list[NewsItem] = Field(
+        description="The newest items whose headline names the company, newest first."
+    )
+    other: list[NewsItem] = Field(
+        description=(
+            "The newest of the rest, newest first: they may not be about the company."
+        )
+    )
+    left_out: LeftOut = Field(
+        description="How many more items the window holds than are listed."
+    )
+    note: str | None = Field(
+        description="What to know about missing news; null when there is nothing."
+    )
+
+
+def calculate_news(data: CompanyNews, ticker: str, now: datetime) -> StockNews:
+    """
+    The headlines published in the `WINDOW_DAYS` days up to `now`, those that
+    name the company apart from the rest, with what isn't listed counted.
+
+    """
+    now = now.astimezone(UTC).replace(microsecond=0)
+    start = now - timedelta(days=WINDOW_DAYS)
+    # Nothing below sees an item that wasn't public yet.
+    public = sorted(
+        (a for a in data.articles if a.published <= now),
+        key=lambda a: a.published,
+        reverse=True,
+    )
+    in_window = _without_repeats([a for a in public if a.published >= start])
+    named: list[Article] = []
+    rest: list[Article] = []
+    for found in in_window:
+        names_it = names_company(found.title, data.name, ticker)
+        (named if names_it else rest).append(found)
+    about = [_item(a) for a in named[:MAX_ABOUT_COMPANY]]
+    other = [_item(a) for a in rest[:MAX_OTHER]]
+    _fit(about, other)
+    oldest = public[-1].published.replace(microsecond=0) if public else start
+    covers_from = max(start, oldest)
+    older = next((a for a in public if a.published < start), None)
+    return StockNews(
+        window=NewsWindow(start=start, end=now, covers_from=covers_from),
+        about_company=about,
+        other=other,
+        left_out=LeftOut(
+            about_company=len(named) - len(about), other=len(rest) - len(other)
+        ),
+        note=_note(
+            older,
+            has_news=bool(in_window),
+            names_it=bool(named),
+            covers_from=covers_from if covers_from > start else None,
+        ),
+    )
+
+
+def _without_repeats(newest_first: list[Article]) -> list[Article]:
+    by_title: dict[str, Article] = {}
+    for found in newest_first:
+        by_title.setdefault(found.title, found)
+    return list(by_title.values())
+
+
+def _item(article: Article) -> NewsItem:
+    summary = article.summary
+    if summary is not None:
+        summary = textwrap.shorten(
+            summary, MAX_SUMMARY, placeholder="...", break_on_hyphens=False
+        )
+    return NewsItem(
+        title=article.title,
+        summary=summary,
+        source=article.source,
+        published=article.published,
+        link=article.link,
+    )
+
+
+def _fit(about: list[NewsItem], other: list[NewsItem]) -> None:
+    # Drops the oldest item, those of `other` first, until the lists fit.
+    while (about or other) and sum(
+        len(json.dumps(item.model_dump(mode="json"))) for item in (*about, *other)
+    ) > MAX_ITEMS_CHARS:
+        (other or about).pop()
+
+
+def _note(
+    older: Article | None,
+    *,
+    has_news: bool,
+    names_it: bool,
+    covers_from: datetime | None,
+) -> str | None:
+    if not has_news:
+        before = (
+            f" Its newest older item is from {older.published.date().isoformat()}."
+            if older
+            else ""
+        )
+        return (
+            f"Yahoo has no news for this stock in the last {WINDOW_DAYS} days."
+            f"{before} That doesn't mean nothing happened."
+        )
+    notes: list[str] = []
+    if not names_it:
+        notes.append("No headline names the company, so the items may not be about it.")
+    if covers_from is not None:
+        notes.append(
+            f"Yahoo's list goes back only to {covers_from:%Y-%m-%d %H:%M} UTC, so "
+            "earlier news may be missing."
+        )
+    return " ".join(notes) or None
 
 
 def names_company(title: str, name: str, ticker: str) -> bool:
