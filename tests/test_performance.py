@@ -500,6 +500,7 @@ class Book:
         trade: float = 0.03,
         benchmark: float = 0.02,
         slippage: float = 0.0,
+        stop: float = 580.0,
         fill: date = date(2026, 10, 30),
         exit: date = date(2026, 11, 2),
         scored: bool = True,
@@ -510,7 +511,11 @@ class Book:
         self.decisions.append(decision)
         self.positions.fills[decision.id] = fill_line(decision.id, session=fill)
         self.positions.exits[decision.id] = exit_line(
-            decision.id, session=exit, reason=reason, slippage=slippage
+            decision.id,
+            session=exit,
+            reason=reason,
+            price=stop - slippage,
+            slippage=slippage,
         )
         if scored:
             self.plan_scores[decision.id] = plan_score_line(
@@ -593,6 +598,15 @@ def test_stop_slippage_is_null_without_a_gapped_stop() -> None:
         book.closed(-1.0, "stop")
 
     assert book.plans().average_stop_slippage is None
+
+
+def test_stop_slippage_is_a_share_of_the_stop_in_the_exit_sessions_prices() -> None:
+    # @AC7: the stock split 10-for-1 before the exit, so the 580 stop was at 58.
+    book = Book()
+    for _ in range(10):
+        book.closed(-1.1, "stop", slippage=0.58, stop=58.0)
+
+    assert book.plans().average_stop_slippage == 0.01
 
 
 def test_below_the_minimum_plan_figures_are_null_with_a_note() -> None:

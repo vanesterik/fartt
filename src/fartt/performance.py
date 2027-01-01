@@ -409,7 +409,8 @@ class PlanPerformance(BaseModel):
     average_stop_slippage: float | None = Field(
         description=(
             "The mean of slippage / stop over the stop exits that gapped "
-            "through, as a fraction; null without one."
+            "through, as a fraction, both in the exit session's prices; null "
+            "without one."
         )
     )
     average_holding_sessions: float | None = Field(
@@ -524,10 +525,12 @@ def calculate_plans(
 
     realised = mean([p.score.realised_r for p in plans])
     hits = sum(p.score.hit for p in plans)
+    # The slippage is the stop less the price, so their sum is the stop in the
+    # exit session's prices, also after a split.
     gapped = [
-        p.exit.slippage / p.decision.plan.stop
+        p.exit.slippage / (p.exit.price + p.exit.slippage)
         for p in plans
-        if p.decision.plan and p.exit.reason == "stop" and p.exit.slippage > 0
+        if p.exit.reason == "stop" and p.exit.slippage > 0
     ]
     return PlanPerformance(
         plans=count,

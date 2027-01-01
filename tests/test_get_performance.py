@@ -25,6 +25,7 @@ from tests.test_server import (
     seed,
     sessions,
 )
+from tests.test_settle_positions import B, after, fake, planned_call, split
 
 # decision_draft's horizon ends on 2026-11-26, after AFTER_CLOSE (2026-10-29):
 # running. These calls' horizon ended on 2026-09-29: due.
@@ -452,3 +453,35 @@ async def test_the_basis_says_plans_are_trades_after_costs(tmp_path: Path) -> No
     assert "plans" in basis
     assert "after costs" in basis
     assert "holding period" in basis
+
+
+@pytest.mark.anyio
+async def test_plans_closed_across_a_split_are_scored_and_counted(
+    tmp_path: Path,
+) -> None:
+    # @AC7: a 10-for-1 split, then an open at 9.31 against the 9.50 stop.
+    yahoo = fake(
+        {
+            after(B, 2): (101.0, 102.0, 99.5, 101.0),
+            after(B, 7): (93.1, 94.0, 92.0, 93.5),
+        }
+    )
+    split(yahoo, after(B, 5), 10.0)
+    cache = cache_for(yahoo, tmp_path)
+    (first, *_) = seed(cache, *(planned_call(B) for _ in range(10)))
+    assert first.plan is not None
+    settled = (await call(cache, {}, "settle_positions")).structured_content
+
+    scored = (await call(cache, {}, "score_decisions")).structured_content
+    content = (await get_performance(cache)).structured_content
+
+    closed = settled["closed"][0]
+    assert (closed["price"], closed["slippage"]) == (9.31, 0.19)
+    assert len(scored["plans_scored"]) == 10
+    assert scored["plans_not_scored"] == []
+    score = scored["plans_scored"][0]
+    assert (score["reason"], score["hit"]) == ("stop", False)
+    assert score["realised_r"] == round(closed["pnl"] / first.plan.risk, 6)
+    assert (content["plans"]["plans"], content["plans"]["open"]) == (10, 0)
+    assert content["plans"]["average_stop_slippage"] == 0.02
+    assert content["gate"]["closed_plans"]["value"] == 10
