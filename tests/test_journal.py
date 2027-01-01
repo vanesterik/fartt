@@ -1,4 +1,5 @@
 import json
+import threading
 from datetime import date
 from pathlib import Path
 
@@ -653,3 +654,40 @@ def test_a_reset_without_a_trip_date_round_trips(tmp_path: Path) -> None:
 
     assert json.loads(journal.path.read_text())["tripped_on"] is None
     assert journal.resets() == [reset_line(tripped_on=None)]
+
+
+def test_a_second_buy_waits_until_the_first_is_done(tmp_path: Path) -> None:
+    # @issue-222 @AC1
+    entered = threading.Event()
+
+    def second() -> None:
+        with Journal(tmp_path).buying():
+            entered.set()
+
+    waiting = threading.Thread(target=second)
+    with Journal(tmp_path).buying():
+        waiting.start()
+        assert not entered.wait(timeout=0.2)
+
+    assert entered.wait(timeout=5)
+    waiting.join(timeout=5)
+
+
+def test_the_journal_is_read_and_written_during_a_buy(tmp_path: Path) -> None:
+    # @issue-222 @AC6
+    journal = Journal(tmp_path / "journal")
+
+    with journal.buying():
+        appended = journal.append(decision_draft())
+
+        assert journal.decisions() == [appended]
+
+
+def test_a_refused_buy_lets_the_next_one_in(tmp_path: Path) -> None:
+    # @issue-222 @AC4
+    journal = Journal(tmp_path)
+    with pytest.raises(ValueError, match="refused"), journal.buying():
+        raise ValueError("refused")
+
+    with journal.buying():
+        assert not journal.path.exists()

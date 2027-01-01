@@ -80,6 +80,8 @@ EXIT = "exit"
 RESET = "reset"
 PLAN_SCORE = "plan_score"
 
+BUYING_LOCK = ".buying.lock"
+
 ExitReason = Literal["stop", "target", "horizon"]
 
 
@@ -453,6 +455,19 @@ class Journal:
         self.directory = directory
         self.path = directory / "decisions.jsonl"
 
+    @contextmanager
+    def buying(self) -> Generator[None]:
+        """
+        Held by a buy from valuing the portfolio until its call is written,
+        so buys at the same moment wait for each other, between threads and
+        between servers. Its own file, since every read and write here takes
+        `.lock`. The system releases it when the process stops.
+
+        """
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with self._lock(fcntl.LOCK_EX, BUYING_LOCK):
+            yield
+
     def append(self, draft: DecisionDraft) -> Decision:
         """Store `draft` with the next id, and return it as stored."""
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -600,8 +615,8 @@ class Journal:
             os.fsync(file.fileno())
 
     @contextmanager
-    def _lock(self, operation: int) -> Generator[None]:
-        with open(self.directory / ".lock", "a") as lock:
+    def _lock(self, operation: int, name: str = ".lock") -> Generator[None]:
+        with open(self.directory / name, "a") as lock:
             fcntl.flock(lock, operation)
             yield
 
