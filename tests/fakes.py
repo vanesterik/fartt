@@ -1,3 +1,4 @@
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from fartt.data import (
     Fundamentals,
     History,
     IncomeStatement,
+    IndustryListing,
     Listing,
     MarketName,
     NoStatements,
@@ -17,6 +19,7 @@ from fartt.data import (
     Quote,
     ScreenedStock,
     ScreenFilters,
+    UnknownIndustry,
     UnknownTicker,
     newest_closed_session,
     normalise_ticker,
@@ -85,6 +88,11 @@ class FakeProvider:
         self.screens: dict[MarketName, list[ScreenedStock]] = {}
         self.unscreenable: set[MarketName] = set()
         self.screen_calls: list[tuple[MarketName, ScreenFilters]] = []
+        self.industry: dict[MarketName, list[IndustryListing]] = {}
+        self.known_industry = True
+        self.industry_calls: list[
+            tuple[MarketName, tuple[str, ...], dict[str, float]]
+        ] = []
 
     def listing(self, ticker: str) -> Listing:
         ticker = normalise_ticker(ticker)
@@ -133,6 +141,19 @@ class FakeProvider:
             raise ProviderUnavailable("Fake provider is unreachable")
         return list(self.screens.get(market, []))
 
+    def industry_listings(
+        self,
+        market: MarketName,
+        industries: Sequence[str],
+        min_market_cap: Mapping[str, float],
+    ) -> list[IndustryListing]:
+        self.industry_calls.append((market, tuple(industries), dict(min_market_cap)))
+        if not self.known_industry:
+            raise UnknownIndustry(f"Fake provider has no industry {industries}")
+        if not self.reachable or market in self.unscreenable:
+            raise ProviderUnavailable("Fake provider is unreachable")
+        return list(self.industry.get(market, []))
+
     def _check(self, ticker: str) -> None:
         if not self.reachable or ticker in self.unreachable:
             raise ProviderUnavailable("Fake provider is unreachable")
@@ -161,6 +182,13 @@ def screened_stock(ticker: str, **changes: Any) -> ScreenedStock:
         "debt": "within_limit",
     }
     return ScreenedStock(**(fields | changes))
+
+
+def industry_listing(ticker: str, **changes: Any) -> IndustryListing:
+    """A listing an industry search finds, with `screened_stock`'s figures."""
+    stock = screened_stock(ticker)
+    fields = {name: getattr(stock, name) for name in IndustryListing._fields}
+    return IndustryListing(**(fields | changes))
 
 
 def regime_stamp(**changes: Any) -> RegimeStamp:

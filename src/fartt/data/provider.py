@@ -1,3 +1,4 @@
+from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Protocol
 
@@ -5,6 +6,7 @@ from fartt.data.types import (
     CompanyEvents,
     Fundamentals,
     History,
+    IndustryListing,
     Listing,
     MarketName,
     Quote,
@@ -32,6 +34,10 @@ class NoStatements(Exception):
     fund, an index.
 
     """
+
+
+class UnknownIndustry(Exception):
+    """The provider's search has no such industry."""
 
 
 class UnsupportedExchange(ValueError):
@@ -87,6 +93,22 @@ class DataProvider(Protocol):
         with how its debt compares; only tickers of the universe. Raises
         `ProviderUnavailable` when any part can't be read, never a partial
         list.
+
+        """
+        ...
+
+    def industry_listings(
+        self,
+        market: MarketName,
+        industries: Sequence[str],  # Yahoo's industryKey: "banks-regional"
+        min_market_cap: Mapping[str, float],  # Per currency of MARKET_CURRENCIES
+    ) -> list[IndustryListing]:
+        """
+        Return the listings of the market in any of the industries, worth at
+        least the floor of their currency; only tickers of the universe, sorted
+        by ticker. Raises `UnknownIndustry` when any industry isn't in the
+        search's list, and `ProviderUnavailable` when any part can't be read,
+        never a partial list.
 
         """
         ...

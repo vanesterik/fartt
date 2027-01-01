@@ -20,6 +20,7 @@ from fartt.data import (
     Dividend,
     Fundamentals,
     IncomeStatement,
+    IndustryListing,
     Listing,
     NoStatements,
     ProviderUnavailable,
@@ -27,6 +28,7 @@ from fartt.data import (
     ScreenedStock,
     ScreenFilters,
     Split,
+    UnknownIndustry,
     UnknownTicker,
     UnsupportedExchange,
     YFinanceProvider,
@@ -1090,3 +1092,80 @@ def test_screen_is_unavailable_when_a_page_fails(second: object) -> None:
 
 def test_the_exchanges_match_the_markets_currencies() -> None:
     assert {m: tuple(e) for m, e in _EXCHANGES.items()} == MARKET_CURRENCIES
+
+
+FLOOR = {"EUR": 2e9, "NOK": 20e9, "USD": 2.5e9}
+
+
+def listings_with(screener: Any, *industries: str) -> list[IndustryListing]:
+    provider = YFinanceProvider(screener=screener)
+    return provider.industry_listings("europe", industries, FLOOR)
+
+
+def test_an_industry_is_searched_by_yahoos_own_name() -> None:  # @AC1
+    screener = FakeScreener()
+
+    listings_with(screener, "semiconductor-equipment-materials")
+
+    industry = q("eq", "industry", "Semiconductor Equipment & Materials")
+    assert queries(screener) == [both(europe_clause(), industry).to_dict()]
+
+
+def test_industries_are_searched_together() -> None:  # @AC2
+    screener = FakeScreener()
+
+    listings_with(screener, "banks-diversified", "banks-regional")
+
+    industry = q("is-in", "industry", "Banks\u2014Diversified", "Banks\u2014Regional")
+    assert queries(screener) == [both(europe_clause(), industry).to_dict()]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "oil-gas-e-p",
+        "reit-hotel-motel",
+        "beverages-non-alcoholic",
+        "drug-manufacturers-specialty-generic",
+        "furnishings-fixtures-appliances",
+    ],
+)
+def test_every_spelling_of_an_industry_is_found(key: str) -> None:
+    assert listings_with(FakeScreener(), key) == []
+
+
+def test_an_industry_yahoo_doesnt_search_is_unknown() -> None:  # @AC6
+    screener = FakeScreener()
+
+    with pytest.raises(UnknownIndustry, match="no-such-industry"):
+        listings_with(screener, "no-such-industry")
+
+    assert screener.calls == []
+
+
+def test_an_industrys_listings_are_read() -> None:  # @AC1
+    rows = [
+        quote_row("BESI.AS", longName="BE Semiconductor Industries N.V."),
+        quote_row("VOD.L"),
+        {"symbol": "ASM.AS"},
+    ]
+
+    assert listings_with(FakeScreener(rows), "semiconductors") == [
+        IndustryListing("ASM.AS", None, None, None, None, None),
+        IndustryListing(
+            "BESI.AS",
+            "BE Semiconductor Industries N.V.",
+            "EUR",
+            100.0,
+            10_000_000_000,
+            1_000_000,
+        ),
+    ]
+
+
+def test_an_industry_search_that_fails_is_unavailable() -> None:  # @AC6
+    def screener(query: EquityQuery, **kwargs: Any) -> dict[str, Any]:
+        raise YFRateLimitError()
+
+    with pytest.raises(ProviderUnavailable, match="screener"):
+        listings_with(screener, "semiconductors")

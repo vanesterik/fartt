@@ -93,3 +93,15 @@ def test_screen_reads_the_fields_yahoo_uses(market: MarketName) -> None:
         )
     ]
     assert len(complete) > len(stocks) / 2
+
+
+@pytest.mark.network
+def test_an_industry_search_finds_the_stocks_own_listing() -> None:
+    provider = YFinanceProvider()
+    industry = provider.fundamentals("ASML.AS").industry
+    assert industry is not None
+
+    found = provider.industry_listings("europe", [industry], {"EUR": 2e9, "NOK": 20e9})
+
+    asml = next(x for x in found if x.ticker == "ASML.AS")
+    assert None not in asml

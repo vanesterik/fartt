@@ -133,6 +133,17 @@ class ScreenedStock(NamedTuple):
     debt: ScreenedDebt
 
 
+class IndustryListing(NamedTuple):
+    """One listing an industry search found; a figure left out is `None`."""
+
+    ticker: str
+    name: str | None  # The full company name, the same for each listing
+    currency: str | None
+    price: float | None
+    market_cap: float | None  # In `currency`, as `price`
+    average_volume_3m: float | None  # Shares a day
+
+
 class _Statement(BaseModel):
     # Pydantic, not a NamedTuple: the statements are nested and cached as JSON.
     # Every figure is None when the provider leaves it out, never 0.
