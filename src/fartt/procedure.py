@@ -280,6 +280,7 @@ TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
 
 REPORT_SECTIONS: tuple[str, ...] = (
     "The call",
+    "Chart",
     "Market and sector",
     "Fundamentals and events",
     "News",
@@ -293,6 +294,12 @@ REPORT_SECTIONS: tuple[str, ...] = (
 
 _REPORT_DETAILS = (
     "`buy`, `pass` (and which kind), or not recorded, with why.",
+    (
+        "the full `path` of the call's chart, or of the stock's when nothing was "
+        "recorded; in one sentence, whether the picture matched the numbers, and if "
+        "not, what differed; why a chart failed. Don't describe the picture or name "
+        "patterns."
+    ),
     (
         "the regime of the stock's market with the numbers behind it, and how it "
         "weighed in the call; the other market's state in a few words; the "
@@ -526,6 +533,10 @@ evidence against goes in as `against`, not left out. A `buy` also passes \
 accepted; the server refuses a buy without one. A `pass` has no plan.
 
 {_signals_text()}
+
+After recording a `buy` or a `pass`, call `{CHART_TOOL}(decision=<id>)` with the \
+`id` that `{RECORD_TOOL}` returned. It's for the operator: don't reconsider the \
+call because of it. When nothing is recorded, draw no second chart.
 
 ## Report
 Report to the operator in these sections, in this order:
