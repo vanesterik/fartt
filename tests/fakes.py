@@ -8,6 +8,7 @@ from fartt.data import (
     Candle,
     CashFlowStatement,
     CompanyEvents,
+    CompanyNews,
     Fundamentals,
     History,
     IncomeStatement,
@@ -85,6 +86,7 @@ class FakeProvider:
         self.statements: dict[str, Fundamentals] = {}
         self.fundamentals_calls: list[str] = []
         self.events: dict[str, CompanyEvents] = {}
+        self.articles: dict[str, CompanyNews] = {}
         self.screens: dict[MarketName, list[ScreenedStock]] = {}
         self.unscreenable: set[MarketName] = set()
         self.screen_calls: list[tuple[MarketName, ScreenFilters]] = []
@@ -134,6 +136,11 @@ class FakeProvider:
         ticker = normalise_ticker(ticker)
         self._check(ticker)
         return self.events[ticker]
+
+    def news(self, ticker: str) -> CompanyNews:
+        ticker = normalise_ticker(ticker)
+        self._check(ticker)
+        return self.articles[ticker]
 
     def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
         self.screen_calls.append((market, filters))

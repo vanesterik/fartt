@@ -1,11 +1,12 @@
 import functools
+import html
 import math
 import numbers
 import re
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 import pandas as pd
 import yfinance
@@ -26,10 +27,12 @@ from fartt.data.sessions import (
     normalise_ticker,
 )
 from fartt.data.types import (
+    Article,
     BalanceSheet,
     Candle,
     CashFlowStatement,
     CompanyEvents,
+    CompanyNews,
     Dividend,
     Fundamentals,
     History,
@@ -46,6 +49,8 @@ from fartt.data.types import (
 )
 
 _PRICES = ("Open", "High", "Low", "Close")
+# How many news items to ask for; Yahoo gives at most about 130.
+_NEWS_ITEMS = 200
 # Yahoo's `quoteType`s that are funds, which don't report earnings.
 _FUNDS = ("ETF", "MUTUALFUND")
 # Yahoo's `sectorKey` for each sector.
@@ -134,6 +139,8 @@ class YahooTicker(Protocol):
 
     def history(self, **kwargs: Any) -> pd.DataFrame: ...
 
+    def get_news(self, count: int) -> list[dict[str, Any]]: ...
+
     @property
     def income_stmt(self) -> pd.DataFrame: ...
 
@@ -191,10 +198,9 @@ class YFinanceProvider:
         with _translate_errors(ticker):
             info = self._ticker_factory(ticker).info
         _check_listed(ticker, info)
-        name = info.get("longName") or info.get("shortName") or ticker
         return Listing(
             ticker,
-            str(name),
+            _name(info, ticker),
             str(info["currency"]),
             exchange,
             _first_trade(info, exchange),
@@ -339,6 +345,26 @@ class YFinanceProvider:
             # day before.
             ex_dividend=ex_dividend.date() if ex_dividend else None,
         )
+
+    def news(self, ticker: str) -> CompanyNews:
+        ticker = normalise_ticker(ticker)
+        calendar_for(ticker)
+        # The summary first: an unknown ticker gives an empty list, as a stock
+        # without news does.
+        with _translate_errors(ticker):
+            source = self._ticker_factory(ticker)
+            info = source.info
+        _check_listed(ticker, info)
+        try:
+            with _translate_errors(ticker):
+                items = source.get_news(count=_NEWS_ITEMS)
+        except UnknownTicker as error:
+            # The summary lists the ticker, so the 404 is the news list's own.
+            raise ProviderUnavailable(
+                f"Yahoo's news list couldn't be read for '{ticker}'"
+            ) from error
+        articles = [article for item in items if (article := _article(item))]
+        return CompanyNews(_name(info, ticker), articles)
 
     def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
         # The rows carry no industry and no debt, so each fact is a query of
@@ -541,6 +567,43 @@ def _text(value: object) -> str | None:
 def _check_listed(ticker: str, info: dict[str, Any]) -> None:
     if "currency" not in info or "quoteType" not in info:
         raise UnknownTicker(f"Yahoo doesn't list '{ticker}'")
+
+
+def _name(info: dict[str, Any], ticker: str) -> str:
+    return str(info.get("longName") or info.get("shortName") or ticker)
+
+
+def _article(item: dict[str, Any]) -> Article | None:
+    # None for an item that lacks anything but a summary.
+    content = _block(item.get("content"))
+    title = _line(content.get("title"))
+    source = _line(_block(content.get("provider")).get("displayName"))
+    published = _published(content.get("pubDate"))
+    link = _block(content.get("canonicalUrl")).get("url")
+    if not (title and source and published and isinstance(link, str) and link):
+        return None
+    return Article(title, _line(content.get("summary")), source, published, link)
+
+
+def _block(value: object) -> dict[str, Any]:
+    return cast("dict[str, Any]", value) if isinstance(value, dict) else {}
+
+
+def _line(value: object) -> str | None:
+    # On one line, with Yahoo's HTML entities ("Olive &amp; June") decoded.
+    if not isinstance(value, str):
+        return None
+    return " ".join(html.unescape(value).split()) or None
+
+
+def _published(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment.astimezone(UTC) if moment.tzinfo else None
 
 
 def _trailing(read: Callable[[], pd.DataFrame]) -> pd.DataFrame:

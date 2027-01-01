@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pandas as pd
@@ -13,10 +14,12 @@ from yfinance.exceptions import (
 from fartt.data import (
     MARKET_CURRENCIES,
     SECTORS,
+    Article,
     BalanceSheet,
     Candle,
     CashFlowStatement,
     CompanyEvents,
+    CompanyNews,
     Dividend,
     Fundamentals,
     IncomeStatement,
@@ -84,6 +87,14 @@ class FakeTicker:
         self.info = info if info is not None else {}
         self._error = error
         self.calls: list[dict[str, Any]] = []
+        self.news: list[dict[str, Any]] | Exception = []
+        self.news_counts: list[int] = []
+
+    def get_news(self, count: int) -> list[dict[str, Any]]:
+        self.news_counts.append(count)
+        if isinstance(self.news, Exception):
+            raise self.news
+        return self.news
 
     def _statement(self, name: str) -> pd.DataFrame:
         value = self._statements.get(name, pd.DataFrame())
@@ -818,6 +829,110 @@ def test_company_events_raises_what_the_other_methods_raise() -> None:  # @AC7
         unreachable.company_events("ASML.AS")
     with pytest.raises(UnsupportedExchange):
         unlisted.company_events("VOD.L")
+
+
+# The news.
+
+ING_INFO = {"currency": "EUR", "quoteType": "EQUITY", "longName": "ING Groep N.V."}
+
+
+def news_item(**changes: Any) -> dict[str, Any]:
+    """One item as yfinance gives it, with `content`'s fields changed."""
+    content: dict[str, Any] = {
+        "contentType": "STORY",
+        "title": "ING  raises\u00a0its outlook",
+        "summary": "Olive &amp; June\nand ING. ",
+        "pubDate": "2026-10-28T09:30:00Z",
+        "provider": {"displayName": "Reuters", "url": "https://reuters.com/"},
+        "canonicalUrl": {"url": "https://reuters.com/ing"},
+        "clickThroughUrl": {"url": "https://finance.yahoo.com/ing"},
+    }
+    return {"id": "1", "content": content | changes}
+
+
+def with_news(
+    news: list[dict[str, Any]] | Exception, info: dict[str, Any] = ING_INFO
+) -> FakeTicker:
+    ticker = FakeTicker(info=info)
+    ticker.news = news
+    return ticker
+
+
+def test_news_maps_yahoos_items() -> None:  # @AC1
+    ticker = with_news([news_item(), news_item(summary=None)])
+    provider, requested = provider_for(ticker)
+
+    article = Article(
+        title="ING raises its outlook",
+        summary="Olive & June and ING.",
+        source="Reuters",
+        published=datetime(2026, 10, 28, 9, 30, tzinfo=UTC),
+        link="https://reuters.com/ing",
+    )
+    assert provider.news(" inga.as ") == CompanyNews(
+        "ING Groep N.V.", [article, article._replace(summary=None)]
+    )
+    assert requested == ["INGA.AS"]
+    assert ticker.news_counts == [200]
+
+
+def test_a_publication_time_is_in_utc() -> None:  # @AC1
+    provider, _ = provider_for(
+        with_news([news_item(pubDate="2026-10-28T09:30:00+02:00")])
+    )
+
+    published = provider.news("INGA.AS").articles[0].published
+
+    assert published.isoformat() == "2026-10-28T07:30:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"title": None},
+        {"title": " "},
+        {"provider": None},
+        {"provider": {"displayName": None}},
+        {"pubDate": None},
+        {"pubDate": "yesterday"},
+        {"pubDate": "2026-10-28T09:30:00"},  # No time zone
+        {"canonicalUrl": None},
+        {"canonicalUrl": {"url": None}},
+    ],
+)
+def test_an_incomplete_news_item_is_left_out(changes: dict[str, Any]) -> None:
+    # @AC1
+    items = [news_item(**changes), {"id": "2"}, news_item(title="Kept")]
+    provider, _ = provider_for(with_news(items))
+
+    assert [a.title for a in provider.news("INGA.AS").articles] == ["Kept"]
+
+
+def test_a_listed_stock_without_news_has_no_articles() -> None:  # @AC5
+    provider, _ = provider_for(with_news([]))
+
+    assert provider.news("INGA.AS") == CompanyNews("ING Groep N.V.", [])
+
+
+def test_news_raises_what_the_other_methods_raise() -> None:  # @AC8
+    unlisted, _ = provider_for(with_news([], info={}))
+    unreachable, _ = provider_for(with_news(YFRateLimitError()))
+
+    with pytest.raises(UnknownTicker):
+        unlisted.news("NOPE")
+    with pytest.raises(ProviderUnavailable):
+        unreachable.news("INGA.AS")
+    with pytest.raises(UnsupportedExchange):
+        unlisted.news("VOD.L")
+
+
+def test_a_404_from_the_news_list_isnt_an_unknown_ticker() -> None:  # @AC8
+    error = Exception("HTTP Error 404")
+    error.response = SimpleNamespace(status_code=404)  # type: ignore[attr-defined]
+    provider, _ = provider_for(with_news(error))
+
+    with pytest.raises(ProviderUnavailable):
+        provider.news("INGA.AS")
 
 
 # The screen.

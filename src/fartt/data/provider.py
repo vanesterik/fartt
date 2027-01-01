@@ -4,6 +4,7 @@ from typing import Protocol
 
 from fartt.data.types import (
     CompanyEvents,
+    CompanyNews,
     Fundamentals,
     History,
     IndustryListing,
@@ -85,6 +86,14 @@ class DataProvider(Protocol):
 
     def company_events(self, ticker: str) -> CompanyEvents:
         """Return the company's earnings and ex-dividend dates."""
+        ...
+
+    def news(self, ticker: str) -> CompanyNews:
+        """
+        Return the company's name and every article the provider lists for it,
+        of any date. A listed stock without news has no articles.
+
+        """
         ...
 
     def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:

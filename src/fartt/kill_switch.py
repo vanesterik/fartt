@@ -27,6 +27,7 @@ from pydantic import ValidationError
 
 from fartt.data import (
     CompanyEvents,
+    CompanyNews,
     Fundamentals,
     History,
     IndustryListing,
@@ -68,6 +69,9 @@ class _Offline:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 
     def company_events(self, ticker: str) -> CompanyEvents:
+        raise ProviderUnavailable("The kill switch reset uses cached data only")
+
+    def news(self, ticker: str) -> CompanyNews:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 
     def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
