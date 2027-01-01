@@ -18,6 +18,13 @@ doesn't count, since its high may have come before the dip that filled the
 order; a fill at an open already at or below the stop closes at once at
 that open.
 
+Every session is settled in its own prices, so the result is the same
+whenever the plan is settled. Cached candles and dividends are on today's
+scale: the splits after a session are taken back out of them. The plan's
+prices are divided by the splits after `based_on` up to the session and its
+shares multiplied by them; part of a share is kept. A fill or exit so holds
+the price and shares that traded on its day, and no later split changes it.
+
 Each leg costs what `trade_plan.leg_costs` says on its actual value and is
 converted to EUR at its own session's rate, by scoring's rules. Dividends
 going ex after the fill session up to and including the exit session are
@@ -38,6 +45,7 @@ from fartt.data import (
     next_session_to_open,
     session_after,
 )
+from fartt.fundamentals import split_factor
 from fartt.journal import Decision, Exit, ExitReason, Expiry, Fill
 from fartt.risk_config import Costs
 from fartt.scoring import PRICE_DECIMALS, Unscorable, rate_on
@@ -100,12 +108,52 @@ def _price(value: float) -> float:
     return round(value, PRICE_DECIMALS)
 
 
+class PlanLevels(NamedTuple):
+    """A plan's prices and shares on the scale of one session."""
+
+    entry: float
+    stop: float
+    target: float
+    shares: float  # Can hold a fraction after a split
+
+
+def _factor(splits: Sequence[Split], after: date, until: date) -> float:
+    """What the splits after `after`, up to and including `until`, multiply shares by."""
+    return split_factor([s for s in splits if s.date <= until], after)
+
+
+def plan_levels(
+    plan: TradePlan, splits: Sequence[Split], until: date | None = None
+) -> PlanLevels:
+    """
+    The plan after the splits since `based_on`, up to and including `until`
+    (every known one without it); as recorded when there are none.
+
+    """
+    factor = _factor(splits, plan.based_on, until or date.max)
+    if factor == 1.0:
+        return PlanLevels(plan.entry, plan.stop, plan.target, plan.shares)
+    return PlanLevels(
+        _price(plan.entry / factor),
+        _price(plan.stop / factor),
+        _price(plan.target / factor),
+        plan.shares * factor,
+    )
+
+
+def _as_traded(candle: Candle, splits: Sequence[Split]) -> Candle:
+    """`candle` in its own session's prices: the splits after it taken back out."""
+    factor = split_factor(splits, candle.date)
+    open_, high, low, close = (_price(p * factor) for p in candle[1:5])
+    return candle._replace(open=open_, high=high, low=low, close=close)
+
+
 def _exit_rule(
-    candle: Candle, plan: TradePlan, fill: Fill, horizon_ends: date
+    candle: Candle, levels: PlanLevels, fill: Fill, horizon_ends: date
 ) -> tuple[ExitReason, float, bool] | None:
     """The reason, price and whether at the open, if `candle` closes the position."""
-    open_, high, low, close = (_price(p) for p in candle[1:5])
-    stop, target = plan.stop, plan.target
+    open_, high, low, close = candle[1:5]
+    stop, target = levels.stop, levels.target
     if candle.date == fill.session:
         if fill.price <= stop:
             return "stop", fill.price, True
@@ -142,8 +190,8 @@ def settle_plan(
     stored `fill`'s session, up to `newest` (the exchange's newest closed
     session) or the call's `horizon_ends`. Returns the fill, expiry or exit
     the cached sessions settle (a fill only when it's new), and why the walk
-    stopped short, if it did: a candle or rate not cached, or a split after
-    the plan was made. `rates` is the `fx_pair`'s candles, `None` for EUR.
+    stopped short, if it did: a candle or rate not cached. `rates` is the
+    `fx_pair`'s candles, `None` for EUR.
 
     """
     ticker, exchange = decision.ticker, decision.exchange
@@ -152,26 +200,12 @@ def settle_plan(
     last = min(newest, decision.horizon_ends)
     if day > last:
         return Settled(None, None, None, None)
-    split = next((s for s in splits if plan.based_on < s.date <= last), None)
-    if split is not None:
-        return Settled(
-            None,
-            None,
-            None,
-            Blocked(
-                ticker,
-                f"{ticker} split {split.ratio:g}-for-1 on {split.date.isoformat()}, "
-                f"after the plan was made on {plan.based_on.isoformat()}; "
-                "settling across a split isn't supported",
-            ),
-        )
-
     leg_exchange = costs.exchanges[exchange]
 
     def rate(session: date) -> float | None:
         return None if rates is None else rate_on(decision.currency, rates, session)
 
-    def values(price: float, shares: int, rate: float | None) -> tuple[float, float]:
+    def values(price: float, shares: float, rate: float | None) -> tuple[float, float]:
         """The leg's value in the stock's currency, and in EUR to the cent."""
         value = shares * price
         return value, round(value / (rate or 1.0), CENTS)
@@ -190,22 +224,24 @@ def settle_plan(
                     f"{ticker}'s candle for {day.isoformat()} isn't available yet",
                 ),
             )
+        candle = _as_traded(candle, splits)
+        levels = plan_levels(plan, splits, day)
         if fill is None:
-            if _price(candle.low) <= plan.entry:
-                at_open = _price(candle.open) <= plan.entry
-                price = _price(candle.open) if at_open else plan.entry
+            if candle.low <= levels.entry:
+                at_open = candle.open <= levels.entry
+                price = candle.open if at_open else levels.entry
                 try:
                     fill_rate = rate(day)
                 except Unscorable as error:
                     return Settled(None, None, None, Blocked(error.ticker, str(error)))
-                value, eur = values(price, plan.shares, fill_rate)
+                value, eur = values(price, levels.shares, fill_rate)
                 fill = new_fill = Fill(
                     decision_id=decision.id,
                     settled_at=settled_at,
                     session=day,
                     price=price,
                     at_open=at_open,
-                    shares=plan.shares,
+                    shares=levels.shares,
                     rate=fill_rate,
                     value=eur,
                     costs=leg_costs(
@@ -218,7 +254,7 @@ def settle_plan(
                 )
                 return Settled(None, expiry, None, None)
         if fill is not None:
-            rule = _exit_rule(candle, plan, fill, decision.horizon_ends)
+            rule = _exit_rule(candle, levels, fill, decision.horizon_ends)
             if rule is not None:
                 reason, price, at_open = rule
                 try:
@@ -227,14 +263,17 @@ def settle_plan(
                     return Settled(
                         new_fill, None, None, Blocked(error.ticker, str(error))
                     )
-                value, eur = values(price, fill.shares, exit_rate)
+                shares = fill.shares * _factor(splits, fill.session, day)
+                value, eur = values(price, shares, exit_rate)
                 sell = leg_costs(
                     value, exit_rate, decision.currency, leg_exchange, costs, "sell"
                 )
+                # Dividends are cached on today's scale, as the candles are.
                 paid = _price(
                     sum(d.amount for d in dividends if fill.session < d.date <= day)
+                    * split_factor(splits, day)
                 )
-                income = round(fill.shares * paid / (exit_rate or 1.0), CENTS)
+                income = round(shares * paid / (exit_rate or 1.0), CENTS)
                 exit = Exit(
                     decision_id=decision.id,
                     settled_at=settled_at,
@@ -242,7 +281,7 @@ def settle_plan(
                     reason=reason,
                     price=price,
                     at_open=at_open,
-                    slippage=_price(plan.stop - price)
+                    slippage=_price(levels.stop - price)
                     if reason == "stop" and at_open
                     else 0.0,
                     rate=exit_rate,

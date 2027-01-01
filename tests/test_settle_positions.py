@@ -282,29 +282,89 @@ async def test_a_fill_whose_exit_waits_is_filled_and_not_settled(
     assert content["open"] == []
 
 
+def split(provider: FakeProvider, day: date, ratio: float) -> None:
+    """`provider` learns that ASML.AS split on `day`, at the same worth."""
+    history = provider.histories["ASML.AS"]
+    provider.histories["ASML.AS"] = History(
+        [
+            Candle(c.date, *(p / ratio for p in c[1:5]), c.volume)
+            for c in history.candles
+        ],
+        [],
+        [Split(day, ratio)],
+    )
+
+
 @pytest.mark.anyio
-async def test_a_split_after_the_fill_is_not_settled(tmp_path: Path) -> None:
-    # @AC12
-    provider = fake({after(B, 2): (101.0, 102.0, 99.5, 101.0)})
+async def test_a_fill_from_before_a_split_stays_and_closes_after_it(
+    tmp_path: Path,
+) -> None:
+    # @AC3 @AC6
+    provider = fake(
+        {
+            after(B, 2): (101.0, 102.0, 99.5, 101.0),
+            after(B, 9): (98.0, 99.0, 94.0, 96.0),
+        }
+    )
     provider.now = datetime.combine(after(B, 3), time(21, 0), tzinfo=UTC)
     cache = cache_for(provider, tmp_path)
-    seed(cache, planned_call(B))
+    (call_,) = seed(cache, planned_call(B))
+    assert call_.plan is not None
     first = (await settle_positions(cache)).structured_content
     assert [fill["id"] for fill in first["filled"]] == [1]
+    (recorded,) = lines(cache, "fill")
     provider.now = AFTER_CLOSE
-    provider.histories["ASML.AS"] = provider.histories["ASML.AS"]._replace(
-        splits=[Split(after(B, 6), 2.0)]
-    )
-    before = journal_of(cache).path.read_bytes()
+    split(provider, after(B, 6), 2.0)
 
     content = (await settle_positions(cache)).structured_content
 
-    (not_settled,) = content["not_settled"]
-    assert not_settled["id"] == 1
-    assert "split" in not_settled["reason"]
-    assert after(B, 6).isoformat() in not_settled["reason"]
-    assert content["open"] == []
-    assert journal_of(cache).path.read_bytes() == before
+    assert content["not_settled"] == []
+    (closed,) = content["closed"]
+    assert (closed["session"], closed["reason"], closed["price"]) == (
+        after(B, 9).isoformat(),
+        "stop",
+        STOP / 2,
+    )
+    assert closed["value"] == call_.plan.shares * STOP
+    assert lines(cache, "fill") == [recorded]
+
+
+@pytest.mark.anyio
+async def test_an_order_filled_after_a_split_is_stored_with_part_of_a_share(
+    tmp_path: Path,
+) -> None:
+    # @AC1 @AC5
+    provider = fake({after(B, 4): (101.0, 102.0, 99.5, 101.0)})
+    split(provider, after(B, 3), 1.04)
+    cache = cache_for(provider, tmp_path)
+    (call_,) = seed(cache, planned_call(B))
+    assert call_.plan is not None
+    shares = call_.plan.shares * 1.04
+    assert shares % 1 != 0
+
+    content = (await settle_positions(cache)).structured_content
+
+    (filled,) = content["filled"]
+    assert (filled["price"], filled["shares"]) == (96.1538, shares)
+    assert journal_of(cache).positions().fills[1].shares == shares
+
+
+@pytest.mark.anyio
+async def test_an_order_expired_across_a_split_frees_its_cash_and_slot(
+    tmp_path: Path,
+) -> None:
+    # @AC2
+    provider = fake()
+    split(provider, after(B, 3), 10.0)
+    cache = cache_for(provider, tmp_path)
+    seed(cache, planned_call(B))
+
+    content = (await call(cache, {}, "get_portfolio")).structured_content
+
+    assert [line["id"] for line in content["settled"]["expired"]] == [1]
+    assert content["settled"]["not_settled"] == []
+    assert (content["waiting"], content["totals"]["reserved"]) == ([], 0)
+    assert content["limits"]["room"] == content["limits"]["max_open_positions"]
 
 
 @pytest.mark.anyio

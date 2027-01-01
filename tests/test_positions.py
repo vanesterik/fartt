@@ -1,3 +1,4 @@
+import math
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -502,28 +503,230 @@ def test_an_exit_without_its_rate_still_gives_the_fill() -> None:
     assert settled.blocked.ticker == "EURUSD=X"
 
 
-def test_a_split_after_the_fill_is_not_settled() -> None:
-    # @AC12
-    first = settle(sessions={1: (101.0, 101.5, 99.8, 100.5)}, newest=day(2))
-    assert first.fill is not None
-
-    settled = settle(fill=first.fill, splits=[Split(day(3), 4.0)], newest=day(5))
-
-    assert settled.exit is None
-    assert settled.blocked is not None
-    assert settled.blocked.ticker == "TEST.AS"
-    assert "split" in settled.blocked.reason
-    assert day(3).isoformat() in settled.blocked.reason
+def factor_of(splits: list[Split]) -> float:
+    return math.prod(s.ratio for s in splits)
 
 
-def test_a_split_while_waiting_is_not_settled() -> None:
-    settled = settle(
-        sessions={3: (25.0, 25.5, 24.0, 25.0)}, splits=[Split(day(2), 4.0)]
+def settle_split(
+    splits: list[Split],
+    sessions: dict[int, tuple[float, float, float, float]] | None = None,
+    *,
+    newest: date | None = None,
+    fill: Fill | None = None,
+    dividends: list[Dividend] | None = None,
+) -> Settled:
+    """
+    `settle` on the same worth, with `splits`: `sessions` and `dividends` are in
+    the plan's prices, and cached divided by every split up to `newest`.
+    """
+    newest = newest or day(25)
+    known = [s for s in splits if s.date <= newest]
+    factor = factor_of(known)
+    call = decision()
+    assert call.plan is not None
+    return settle_plan(
+        call,
+        call.plan,
+        fill,
+        [
+            Candle(c.date, *(p / factor for p in c[1:5]), c.volume)
+            for c in candles(sessions)
+            if c.date <= newest
+        ],
+        [Dividend(d.date, d.amount / factor) for d in dividends or []],
+        known,
+        None,
+        COSTS,
+        newest,
+        SETTLED_AT,
     )
 
+
+def settle_daily(
+    splits: list[Split],
+    sessions: dict[int, tuple[float, float, float, float]],
+    dividends: list[Dividend] | None = None,
+) -> tuple[Fill | None, Expiry | None, Exit | None]:
+    """Settling after every session, with the splits known by then."""
+    fill: Fill | None = None
+    for n in range(1, 26):
+        settled = settle_split(
+            splits, sessions, newest=day(n), fill=fill, dividends=dividends
+        )
+        assert settled.blocked is None
+        fill = fill or settled.fill
+        if settled.expiry or settled.exit:
+            return fill, settled.expiry, settled.exit
+    return fill, None, None
+
+
+FILL = (101.0, 101.5, 99.8, 100.5)  # Reaches the entry, not at the open
+STOPPED = (98.0, 99.0, 94.0, 96.0)
+GAPPED = (92.0, 93.0, 91.0, 92.5)
+AT_TARGET = (110.0, 116.0, 109.0, 114.0)
+SPLITS = {
+    "ten for one": [Split(day(3), 10.0)],
+    "nine for eight": [Split(day(3), 1.125)],  # Leaves half a share
+    "reverse": [Split(day(3), 1 / 3)],
+    "two": [Split(day(3), 4.0), Split(day(5), 1.5)],
+    "on the first session": [Split(day(1), 10.0)],
+}
+
+
+@pytest.mark.parametrize("splits", SPLITS.values(), ids=SPLITS.keys())
+def test_a_waiting_order_fills_at_the_split_adjusted_entry(
+    splits: list[Split],
+) -> None:
+    # @AC1 @AC5
+    shares = plan().shares
+    unsplit = settle(sessions={5: FILL}, newest=day(6))
+    assert unsplit.fill is not None
+
+    settled = settle_split(splits, {5: FILL}, newest=day(6))
+
+    factor = factor_of(splits)
+    assert settled.blocked is None
+    assert settled.fill is not None
+    assert (settled.fill.session, settled.fill.at_open) == (day(5), False)
+    assert settled.fill.price == round(ENTRY / factor, 4)
+    assert settled.fill.shares == shares * factor
+    assert settled.fill.value == pytest.approx(unsplit.fill.value, abs=0.02)
+    assert settled.fill.costs.total == pytest.approx(unsplit.fill.costs.total, abs=0.02)
+
+
+def test_a_waiting_order_fills_at_an_open_below_the_split_adjusted_entry() -> None:
+    # @AC1
+    settled = settle_split(
+        [Split(day(2), 10.0)], {3: (98.7, 99.0, 97.0, 98.0)}, newest=day(4)
+    )
+
+    assert settled.fill is not None
+    assert (settled.fill.price, settled.fill.at_open) == (9.87, True)
+    assert settled.fill.shares == plan().shares * 10
+
+
+@pytest.mark.parametrize("splits", SPLITS.values(), ids=SPLITS.keys())
+def test_a_waiting_order_not_reached_expires_across_a_split(
+    splits: list[Split],
+) -> None:
+    # @AC2 @AC5
+    settled = settle_split(splits)
+
+    assert settled == Settled(
+        None,
+        Expiry(decision_id=1, settled_at=SETTLED_AT, session=day(5)),
+        None,
+        None,
+    )
+
+
+@pytest.mark.parametrize("splits", SPLITS.values(), ids=SPLITS.keys())
+@pytest.mark.parametrize(
+    ("last", "reason", "price"),
+    [
+        ({7: STOPPED}, "stop", STOP),
+        ({7: GAPPED}, "stop", 92.0),
+        ({7: AT_TARGET}, "target", TARGET),
+        ({20: (102.0, 103.0, 101.0, 102.37)}, "horizon", 102.37),
+    ],
+    ids=["stop", "gap", "target", "horizon"],
+)
+def test_an_open_position_closes_across_a_split_with_the_same_pnl(
+    splits: list[Split],
+    last: dict[int, tuple[float, float, float, float]],
+    reason: str,
+    price: float,
+) -> None:
+    # @AC3 @AC5
+    sessions = {1: FILL} | last
+    unsplit = settle(sessions=sessions).exit
+    assert unsplit is not None
+
+    settled = settle_split(splits, sessions)
+
+    factor = factor_of(splits)
+    assert settled.blocked is None
+    assert settled.exit is not None
+    assert (settled.exit.session, settled.exit.reason) == (unsplit.session, reason)
+    assert settled.exit.price == round(price / factor, 4)
+    assert settled.exit.slippage == pytest.approx(unsplit.slippage / factor, abs=1e-4)
+    assert settled.exit.value == pytest.approx(unsplit.value, abs=0.02)
+    assert settled.exit.pnl == pytest.approx(unsplit.pnl, abs=0.03)
+
+
+@pytest.mark.parametrize("splits", SPLITS.values(), ids=SPLITS.keys())
+@pytest.mark.parametrize(
+    "sessions",
+    [
+        {},
+        {1: FILL, 2: STOPPED},
+        {2: FILL, 7: STOPPED},
+        {4: FILL, 7: GAPPED},
+        {2: FILL, 7: AT_TARGET},
+        {2: FILL},
+    ],
+    ids=["expires", "before", "stop", "gap", "target", "horizon"],
+)
+def test_settling_once_gives_what_settling_every_day_gives(
+    splits: list[Split], sessions: dict[int, tuple[float, float, float, float]]
+) -> None:
+    # @AC4 @AC5
+    dividends = [Dividend(day(2), 1.0), Dividend(day(4), 0.5)]
+
+    fill, expiry, exit = settle_daily(splits, sessions, dividends)
+    once = settle_split(splits, sessions, dividends=dividends)
+
+    assert once.expiry == expiry
+    for line, daily in ((once.fill, fill), (once.exit, exit)):
+        assert (line is None) == (daily is None)
+        if line is not None and daily is not None:
+            assert flat(line) == pytest.approx(flat(daily), abs=0.03)
+
+
+def flat(line: Fill | Exit) -> dict[str, Any]:
+    """The line's numbers, with its costs' total in place of the items."""
+    numbers = {
+        name: value
+        for name, value in line.model_dump().items()
+        if isinstance(value, float | bool)
+    }
+    return numbers | {"costs": line.costs.total, "day": line.session.toordinal()}
+
+
+def test_a_fill_from_before_the_split_closes_on_the_shares_after_it() -> None:
+    # @AC3
+    first = settle(sessions={1: FILL}, newest=day(2))
+    assert first.fill is not None
+
+    settled = settle_split([Split(day(3), 4.0)], {1: FILL, 7: STOPPED}, fill=first.fill)
+
     assert settled.fill is None
-    assert settled.expiry is None
-    assert settled.blocked is not None
+    assert settled.exit is not None
+    assert settled.exit.price == 23.75
+    assert settled.exit.value == first.fill.shares * STOP
+
+
+def test_a_split_after_the_exit_leaves_the_lines_in_their_own_prices() -> None:
+    # @AC4: also one after the horizon, known by the time the plan is settled.
+    sessions = {1: FILL, 7: STOPPED}
+    unsplit = settle(sessions=sessions)
+
+    for split in (Split(day(10), 10.0), Split(day(22), 10.0)):
+        assert settle_split([split], sessions) == unsplit
+
+
+def test_dividends_across_a_split_bring_the_same_in_eur() -> None:
+    # @AC3: Yahoo gives every dividend split-adjusted, also one from before it.
+    sessions = {1: FILL, 7: STOPPED}
+    dividends = [Dividend(day(2), 1.25), Dividend(day(5), 0.5)]
+    unsplit = settle(sessions=sessions, dividends=dividends).exit
+    assert unsplit is not None
+
+    settled = settle_split([Split(day(3), 10.0)], sessions, dividends=dividends).exit
+
+    assert settled is not None
+    assert settled.dividends == unsplit.dividends == round(plan().shares * 1.75, 2)
+    assert settled.pnl == unsplit.pnl
 
 
 def test_a_split_before_the_plan_is_no_concern() -> None:
