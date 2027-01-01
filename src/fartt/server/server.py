@@ -53,6 +53,7 @@ from fartt.events_config import (
 from fartt.fundamentals import (
     CurrentFigures,
     Debt,
+    FundamentalFigures,
     Growth,
     Kind,
     MissingFigure,
@@ -205,6 +206,17 @@ from fartt.valuation_history import (
     AgainstPast,
     calculate_valuation_history,
 )
+from fartt.value_estimate import (
+    DISCOUNT_RATE,
+    LONG_TERM_GROWTH,
+    AchievedGrowth,
+    AssumedGrowth,
+    AssumptionRefused,
+    Assumptions,
+    ValuePerShare,
+    calculate_value_estimate,
+    check_assumptions,
+)
 
 # Claude Code caps MCP tool output at about 25k tokens by default, and
 # numbers cost roughly one token per three characters. 200 compact rows stay
@@ -275,6 +287,9 @@ INSTRUCTIONS = (
     "compare_peers puts a stock's P/E, P/B and EV/EBITDA beside similar "
     "companies and its own past: a low ratio isn't a reason to buy, and the "
     "answer isn't a verdict. "
+    "estimate_value returns the yearly cash flow growth a stock's price assumes, "
+    "as a range that rests on its assumptions, beside the revenue growth "
+    "achieved: it's context, neither for nor against a call. "
     "get_events returns when a stock next reports earnings and goes "
     "ex-dividend, and warns when earnings fall inside a call's horizon, where "
     "they can gap the price through a stop. "
@@ -2157,10 +2172,21 @@ class FundamentalsResult(BaseModel):
     note: str | None = None
 
 
+class FoundFundamentals(NamedTuple):
+    result: FundamentalsResult  # As get_fundamentals returns it
+    figures: FundamentalFigures  # What it was made from
+    close: float  # The close they're valued at, in the listing currency
+
+
 def _fundamentals(
     cache: StockCache, ticker: str, tool: str = "get_fundamentals"
 ) -> FundamentalsResult:
     """get_fundamentals's work; see the tool. `tool` names it in messages."""
+    return _found_fundamentals(cache, ticker, tool).result
+
+
+def _found_fundamentals(cache: StockCache, ticker: str, tool: str) -> FoundFundamentals:
+    """`_fundamentals`' result, with the figures and the close behind it."""
     _refuse_exchange_rate(ticker, f"{tool} works")
     snapshot = _snapshot(tool, cache, ticker, 1)
     listing = snapshot.listing
@@ -2231,7 +2257,7 @@ def _fundamentals(
         )
     is_current = snapshot.is_current and stale is None
     logger.info(f"{tool} {ticker}: {figures.kind}, current={is_current}")
-    return FundamentalsResult(
+    result = FundamentalsResult(
         ticker=ticker,
         name=listing.name,
         sector=data.sector,
@@ -2260,6 +2286,74 @@ def _fundamentals(
         is_current=is_current,
         warning=" ".join(w for w in warnings if w) or None,
         note=figures.note,
+    )
+    return FoundFundamentals(result, figures, snapshot.candles[-1].close)
+
+
+class EstimateResult(BaseModel):
+    ticker: str
+    name: str
+    kind: Kind = Field(description="No estimate for a bank or insurer")
+    currency: str | None = Field(description="What it reports in")
+    listing_currency: str = Field(description="The currency it trades in")
+    close: float = Field(description="The last close, in the listing currency")
+    based_on: date = Field(description="The session of the close")
+    market_value: int | None = Field(description="In the reporting currency")
+    assumptions: Assumptions
+    assumed_growth: AssumedGrowth | None = Field(
+        description="The yearly cash flow growth today's price assumes"
+    )
+    achieved: AchievedGrowth = Field(
+        description="Revenue growth a year, as in get_fundamentals"
+    )
+    value_per_share: ValuePerShare | None = Field(
+        description="At the growth asked for, in the listing currency; else null"
+    )
+    sources: FundamentalsSources
+    missing: list[MissingFigure] = Field(description="Every missing part, and why")
+    is_current: bool = Field(
+        description="False when the figures or the close couldn't be updated"
+    )
+    warning: str | None = None
+    note: str | None = None
+
+
+def _estimate_value(
+    cache: StockCache,
+    ticker: str,
+    discount_rate: float,
+    long_term_growth: float,
+    growth: float | None,
+) -> EstimateResult:
+    """estimate_value's work; see the tool."""
+    tool = "estimate_value"
+    # Before anything is fetched, so a bad assumption costs nothing.
+    try:
+        assumptions = check_assumptions(discount_rate, long_term_growth, growth)
+    except AssumptionRefused as error:
+        raise ToolError(str(error)) from error
+    found = _found_fundamentals(cache, ticker, tool)
+    result = found.result
+    estimate = calculate_value_estimate(found.figures, found.close, assumptions)
+    logger.info(f"{tool} {result.ticker}: {result.kind}, current={result.is_current}")
+    return EstimateResult(
+        ticker=result.ticker,
+        name=result.name,
+        kind=result.kind,
+        currency=result.currency,
+        listing_currency=result.listing_currency,
+        close=round(found.close, DECIMALS),
+        based_on=result.sources.based_on,
+        market_value=result.valuation.market_value,
+        assumptions=assumptions,
+        assumed_growth=estimate.assumed_growth,
+        achieved=estimate.achieved,
+        value_per_share=estimate.value_per_share,
+        sources=result.sources,
+        missing=estimate.missing,
+        is_current=result.is_current,
+        warning=result.warning,
+        note=result.note,
     )
 
 
@@ -3102,6 +3196,47 @@ def build_server(
         the peers are. The first call on a stock can take 20 seconds.
         """
         return _compare_peers(cache, ticker)
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
+    def estimate_value(
+        ticker: Annotated[
+            str,
+            Field(description="One ticker in Yahoo's format: AAPL, ASML.AS."),
+        ],
+        discount_rate: Annotated[
+            float,
+            Field(description="The yearly return an investor asks for, 0.05 to 0.20."),
+        ] = DISCOUNT_RATE,
+        long_term_growth: Annotated[
+            float,
+            Field(
+                description=(
+                    "Yearly growth after year 10, 0 to 0.04 and at least 0.02 below "
+                    "the discount rate."
+                )
+            ),
+        ] = LONG_TERM_GROWTH,
+        growth: Annotated[
+            float | None,
+            Field(
+                description=(
+                    "A yearly cash flow growth, -0.50 to 1.00, to get the value per "
+                    "share at."
+                )
+            ),
+        ] = None,
+    ) -> EstimateResult:
+        """
+        Return the yearly growth in free cash flow that a stock's price assumes, as
+        a range, beside the revenue growth the company achieved. It's worked out
+        from two starting cash flows, the latest and the three-year average, each
+        at the discount rate and one point below and above it. With growth it also
+        returns the value per share at that growth. The result depends on the
+        assumptions, which are returned with it: a high or low assumed growth isn't
+        a verdict. Revenue and cash flow can grow at different rates when margins
+        change. missing says why a part isn't there.
+        """
+        return _estimate_value(cache, ticker, discount_rate, long_term_growth, growth)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def get_events(
