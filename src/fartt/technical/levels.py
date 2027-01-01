@@ -1,8 +1,7 @@
 """
 Support and resistance zones around the last close, and the signs that the
 nearest support holds or breaks, as pure functions over daily candles (oldest
-first). Every threshold is a named constant here, so epic I (Validation) can
-tune them against how often zones held.
+first). Every threshold is a named constant here.
 
 """
 

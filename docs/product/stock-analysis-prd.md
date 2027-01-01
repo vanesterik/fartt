@@ -133,7 +133,6 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | H | `get_risk_config()` | The risk limits (read only) |
 | H | `plan_trade(...)` | Entry, stop, target, size, reward-to-risk; rejects plans that break a limit |
 | H | `get_portfolio()` | Paper positions against their plans, P&L after costs |
-| I | `backtest_rule(rule)` | Return, hit rate, drawdown and trades after costs, with a walk-forward split |
 | L | `SaxoProvider` | Candles and quotes from Saxo's OpenAPI, behind the same `DataProvider` interface |
 | J | `place_order(plan)` | Places an approved plan's limit order and its stop through Saxo's OpenAPI |
 | K | `get_news(ticker, days)` | Headlines of the last 30 days, or fewer with `days`, with source, publication time and link, only from before the call, in two groups: the newest 15 that name the company and the newest 5 of the rest, each marked when it's new since the close before the newest one, with how many were left out; and apart from them the newest 5 press releases about the company |
@@ -219,11 +218,12 @@ Built in the order of this table (decided 2026-11-05, at the walking-skeleton mi
 | G. Fundamentals & Screening, the rest | #94 | `screen`, `compare_peers`, `estimate_value` |
 | K. News | #133 | `get_news`, and news as a journal signal |
 | E. Visualization | #92 | `render_chart` with indicator panels |
-| I. Validation | #96 | `backtest_rule`, walk-forward checks |
 | L. Saxo Market Data | #140 | `SaxoProvider` behind `DataProvider`; candles and quotes switch to Saxo when stage 2 starts |
 | J. Live Orders | #101 | Saxo order placement with approval, behind the stage 2 → 3 gate |
 
 Paper trading starts once the tools a researched buy needs are there (decided 2026-12-24): epic F, and `get_fundamentals` and `get_events` from epic G, which come first in that epic. Epic H made paper trading possible, but with steps 1 to 4 skipped a buy would rest on the chart alone, and every closed plan counts towards the deadline in section 6. The cost is that the first gate moves back by the same time, so the starting line is fixed here: nothing else is added to it. Until then, analyses are practice runs that aren't recorded. The rest of G (`screen`, `compare_peers`, `estimate_value`) and K land while the paper clock runs, so the system still changes during it; the gate judges the procedure as a whole, and `get_performance` splits results per signal, so what each addition contributed stays visible. F comes first: it's small, and the index against its 200-day average is the best-supported filter after trend. E comes after them, since the agent works from numbers and charts mostly help the operator check its work. L is built during the paper months and switched on when the stage 1 gate passes, which is when stage 2 starts: at the earliest 3 months after paper trading starts, and only if the gate's results hold.
+
+Epic I (Validation, #96: `backtest_rule` and walk-forward checks) was dropped on 2027-01-01. The journal already tests the procedure itself, on calls stamped when they're made, and the gates and the deadline rest on it. A backtest tests a mechanical rule, and the agent weighs evidence instead of following one. The cost is that fixed choices, such as the 20-session horizon and the support and resistance thresholds, aren't tested on history.
 
 ### Stories
 
@@ -239,6 +239,7 @@ Stories are written just in time, one epic at a time, as GitHub issues in the Us
 ## 8. Out of Scope
 
 - **Forecast models.** A price forecast may return later as one signal among many, not as the basis of a decision.
+- **Backtesting trading rules.** The journal judges the procedure on calls made in advance (section 7). Revisit only if a mechanical rule is to be adopted or a fixed one changed.
 - **Crypto,** and any market outside Euronext and the US exchanges.
 - **Order book (L2) data.** It's expensive and of little value for holding periods of days to weeks. Revisit only if the journal shows a real hit rate.
 - **Intraday trading** and timeframes shorter than a day.
@@ -258,7 +259,7 @@ Stories are written just in time, one epic at a time, as GitHub issues in the Us
 ### Risks and mitigations
 
 1. **Convincing stories, no edge.** The agent builds a persuasive case from mixed signals. *Mitigation:* every call is journalled with the signals used, scored automatically and benchmarked against the index. The gates are set on the score, not on the reasoning.
-2. **Overfitting rules to history.** A rule the agent proposes looks good only in hindsight. *Mitigation:* `backtest_rule` always reports a walk-forward split and flags a large in-sample/out-of-sample gap.
+2. **Overfitting the procedure to the journal.** A change to the procedure suggested by past results looks good only in hindsight. *Mitigation:* such a change counts as proven only on calls made after it, never on the calls that suggested it. This is the operator's rule; the server doesn't enforce it.
 3. **Bad data looks like a signal.** Unadjusted splits, missing fundamentals or stale prices produce false levels and ratios. *Mitigation:* the cache rebuilds a ticker's history when an adjustment appears, and tools report missing values as missing and stale data as stale.
 4. **Patchy small-cap data.** The universe includes small caps, where yfinance coverage is thin. *Mitigation:* the screen filters on liquidity and data completeness; a ticker without enough data is reported, not analysed.
 5. **Losses beyond the plan.** A stock can gap through its stop (overnight news, earnings), losing more than 2%, and the drawdown counts open profit given back since the peak. Either can reach the 16% kill switch even though no plan broke a limit. *Mitigation:* that is the switch's job: losing more than the plans allowed is the moment to stop and look. Each position records the slippage on its stop, so the journal shows how often gaps happen; `get_events` warns when earnings fall inside a call's horizon, and the procedure counts that as evidence against a buy and has a buy say why the stock is worth holding through the report. It doesn't limit the position's size, which still assumes the stop holds.
@@ -268,7 +269,7 @@ Stories are written just in time, one epic at a time, as GitHub issues in the Us
 ## 10. Open Questions
 
 1. **Benchmark.** Decided in epic C: IWDA (`IWDA.AS`).
-2. **Order of epics E–K.** Decided 2026-11-05 at the walking-skeleton milestone: H, F, G, K, E, I, L, J. Refined 2026-12-24: paper trading starts partway through G (section 7).
+2. **Order of epics E–K.** Decided 2026-11-05 at the walking-skeleton milestone: H, F, G, K, E, I, L, J. Refined 2026-12-24: paper trading starts partway through G (section 7). Changed 2027-01-01: I is dropped (section 7).
 3. 🔵 **Costs per exchange:** decided in #149 (section 6): Saxo's commissions, maximums and currency conversion fee, and the French, Italian and Irish taxes and the Irish levy, per exchange in `assets/risk.toml`. Still open: whether 0.1% slippage per leg matches real fills.
 4. **Horizon of a call.** Decided: each call records its own horizon, 5 to 60 sessions, and the procedure uses 20. A plan closes at its stop, its target or that horizon, whichever comes first.
 5. **Macro events** for step 1. Decided in #169: a list of dates in the repository, `assets/events.toml`, which the operator checks against the official calendars. It holds Fed and ECB rate decisions, US inflation and the US jobs report. An event is named and doesn't count for or against a call. A calendar API was left out: the free one gives no times and lacks the ECB, and the full ones appear to be paid.
