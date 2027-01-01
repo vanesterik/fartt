@@ -470,3 +470,60 @@ async def test_a_ticker_settling_couldnt_update_is_asked_for_once(
     await get_portfolio(cache)
 
     assert asked == ["ASML.AS"]
+
+
+@pytest.mark.anyio
+async def test_the_switch_is_unknown_until_yahoo_is_back(tmp_path: Path) -> None:
+    # @AC2 @AC4
+    provider = fake(DIPPED)
+    cache = cache_for(provider, tmp_path)
+    dip(cache)
+    await get_portfolio(cache)
+    delete_stocks(cache)
+    provider.reachable = False
+
+    down = await get_portfolio(cache)
+    provider.reachable = True
+    back = await get_portfolio(cache)
+
+    assert down["kill_switch"]["tripped"] is None
+    assert down["kill_switch"]["tripped_on"] is None
+    assert "kill switch can't be judged" in down["note"]
+    assert "no prices are cached for ASML.AS" in down["note"]
+    assert back["kill_switch"]["tripped"] is True
+    assert back["kill_switch"]["tripped_on"] == DIP.isoformat()
+    assert back["note"] is None
+
+
+@pytest.mark.anyio
+async def test_a_healthy_switch_is_untripped_again_once_yahoo_is_back(
+    tmp_path: Path,
+) -> None:
+    # @AC4
+    provider = fake()
+    cache = cache_for(provider, tmp_path)
+    dip(cache)
+    provider.unreachable = {"ASML.AS"}
+
+    down = await get_portfolio(cache)
+    provider.unreachable = set()
+    back = await get_portfolio(cache)
+
+    assert down["kill_switch"]["tripped"] is None
+    assert back["kill_switch"]["tripped"] is False
+
+
+@pytest.mark.anyio
+async def test_a_stock_yahoo_no_longer_lists_leaves_the_switch_unknown(
+    tmp_path: Path,
+) -> None:
+    # @AC2
+    provider = fake(DIPPED)
+    del provider.listings["ASML.AS"]
+    cache = cache_for(provider, tmp_path)
+    dip(cache)
+
+    content = await get_portfolio(cache)
+
+    assert content["kill_switch"]["tripped"] is None
+    assert "ASML.AS" in content["note"]

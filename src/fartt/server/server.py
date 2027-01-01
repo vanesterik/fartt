@@ -147,6 +147,7 @@ from fartt.portfolio import (
     refuse_beyond_free_cash,
     refuse_beyond_open_positions,
     refuse_when_tripped,
+    refuse_when_unknown,
 )
 from fartt.positions import (
     Blocked,
@@ -1052,7 +1053,10 @@ class PortfolioResult(BaseModel):
     )
     note: str | None = Field(
         default=None,
-        description="What to know first: no plans yet, stale data, skipped days, negative cash.",
+        description=(
+            "What to know first: no plans yet, an unknown kill switch, stale "
+            "data, skipped days, negative cash."
+        ),
     )
 
 
@@ -1387,6 +1391,12 @@ def _portfolio_note(portfolio: Portfolio, any_plans: bool) -> str | None:
         notes.append(
             "No plans yet: the portfolio is the starting capital. A buy "
             "recorded with a trade plan starts it."
+        )
+    if portfolio.kill_switch.tripped is None:
+        notes.append(
+            "The kill switch can't be judged: no prices are cached for "
+            f"{', '.join(portfolio.unpriced)} and the data provider couldn't "
+            "supply them. New plans are refused until they're back."
         )
     if portfolio.stale:
         notes.append(
@@ -1755,6 +1765,14 @@ def _portfolio(
             not_updated | unreachable | set(unlisted),
         )
     return settlement, portfolio, any_plans
+
+
+def _refuse_unknown_switch(portfolio: Portfolio) -> None:
+    """A ToolError when it's unknown whether the kill switch has tripped."""
+    try:
+        refuse_when_unknown(portfolio.kill_switch, portfolio.unpriced)
+    except PlanRefused as error:
+        raise ToolError(f"{error} Nothing was recorded.") from error
 
 
 def portfolio_on_cache(
@@ -2872,6 +2890,7 @@ def _trade_plan(
     """
     _refuse_exchange_rate(ticker, "Plan trades")
     portfolio = _portfolio(tool, cache, journal, risk_config)[1]
+    _refuse_unknown_switch(portfolio)
     snapshot = _snapshot(tool, cache, ticker, sys.maxsize)
     if not snapshot.is_current:
         ticker = snapshot.listing.ticker
@@ -3930,9 +3949,9 @@ def build_server(
         limits are shares of the paper portfolio's total value, settled
         first; a plan that breaks a check or limit, or whose position value
         plus buy costs is more than the free cash, is refused saying which.
-        While the kill switch has tripped, or the open positions and waiting
-        plans together reach the open-position limit, every plan is refused;
-        only the operator can reset the switch.
+        While the kill switch has tripped or can't be judged, or the open
+        positions and waiting plans together reach the open-position limit,
+        every plan is refused; only the operator can reset the switch.
         No call is recorded: try prices as often as needed, then pass the
         plan to record_decision with the buy.
         """
@@ -4062,6 +4081,7 @@ def build_server(
         portfolio = None
         if plan is not None:
             _, portfolio, _ = _portfolio("record_decision", cache, journal, risk_config)
+            _refuse_unknown_switch(portfolio)
         # A plan needs the whole history (for its ATR); one read serves the
         # call's close and the plan, so both are the same session.
         count = 1 if plan is None else sys.maxsize
@@ -4478,7 +4498,8 @@ def build_server(
         and unrealised P&L, peak and drawdown, open risk), each open
         position against its plan with its distance to stop and target, the
         plans waiting for their entry, the closed positions in summary, the
-        kill switch (tripped or not, since the operator's last reset) and
+        kill switch (tripped, not tripped or, when prices it needs are
+        missing, null for unknown, since the operator's last reset) and
         the open-position limit with how many more plans fit.
         A stale ticker is valued on its newest cached close and says so.
         """

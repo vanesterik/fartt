@@ -737,3 +737,57 @@ async def test_record_decision_with_a_plan_is_refused_at_eight(
     assert refused.is_error
     assert "open-position limit of 8 is reached" in refused.content[0].text
     assert len(journal_of(cache).decisions()) == 8
+
+
+def hold_over_a_night(cache: StockCache, ticker: str) -> None:
+    """
+    A position in `ticker` bought on 2026-10-26 and sold on 2026-10-28, so the
+    days between need its prices. Nothing is cached for it.
+
+    """
+    seed(cache, decision_draft(ticker=ticker, plan=buy_plan()))
+    journal = journal_of(cache)
+    journal.append_fill(fill_line(1, session=date(2026, 10, 26)))
+    journal.append_exit(exit_line(1, session=date(2026, 10, 28)))
+
+
+@pytest.mark.anyio
+async def test_buys_are_refused_while_the_switch_is_unknown_but_a_pass_is_recorded(
+    tmp_path: Path,
+) -> None:
+    # @AC3
+    fake = provider()
+    fake.unreachable = {"ADYEN.AS"}
+    cache = cache_for(fake, tmp_path)
+    hold_over_a_night(cache, "ADYEN.AS")
+
+    planned = await plan_trade(cache)
+    bought = await record(cache, plan=PLAN)
+    passed = await record(cache, direction="pass")
+
+    for refused in (planned, bought):
+        assert refused.is_error
+        text = refused.content[0].text
+        assert "kill switch can't be judged" in text
+        assert "no prices are cached for ADYEN.AS" in text
+        assert text.endswith("Nothing was recorded.")
+    assert not passed.is_error, passed.content
+    assert [d.direction for d in journal_of(cache).decisions()] == ["buy", "pass"]
+
+
+@pytest.mark.anyio
+async def test_an_unknown_switch_is_the_reason_with_all_of_yahoo_down(
+    tmp_path: Path,
+) -> None:
+    # @AC3
+    fake = provider()
+    fake.reachable = False
+    cache = cache_for(fake, tmp_path)
+    hold_over_a_night(cache, "ADYEN.AS")
+
+    planned = await plan_trade(cache)
+    bought = await record(cache, plan=PLAN)
+
+    for refused in (planned, bought):
+        assert refused.is_error
+        assert "kill switch can't be judged" in refused.content[0].text

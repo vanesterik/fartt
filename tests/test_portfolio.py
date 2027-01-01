@@ -16,6 +16,7 @@ from fartt.portfolio import (
     refuse_beyond_free_cash,
     refuse_beyond_open_positions,
     refuse_when_tripped,
+    refuse_when_unknown,
 )
 from fartt.positions import order_window
 from fartt.technical import calculate_indicators
@@ -813,3 +814,51 @@ def test_a_day_not_published_yet_names_nothing() -> None:
     assert result.skipped_days == 2
     assert result.unpriced == []
     assert result.kill_switch.tripped is False
+
+
+def test_the_switch_is_unknown_without_a_stocks_prices() -> None:
+    # @AC2
+    result = portfolio([call(1)], fills=[BIG], candles={"ASML.AS": []})
+
+    switch = result.kill_switch
+    assert (switch.tripped, switch.tripped_on, switch.drawdown_at_trip) == (
+        None,
+        None,
+        None,
+    )
+
+
+def test_a_trip_on_the_days_that_can_be_valued_is_a_trip() -> None:
+    # Call 1 sold at a loss of a fifth; call 2's stock has no prices, on later days.
+    loss = exit_line(
+        1, session=date(2026, 11, 2), price=400.0, value=4000.0, pnl=-2007.2
+    )
+    later = fill_line(2, session=date(2026, 11, 3))
+
+    result = portfolio(
+        [call(1), call(2, ticker="ADYEN.AS")],
+        fills=[BIG, later],
+        exits=[loss],
+        candles={"ASML.AS": history(), "ADYEN.AS": []},
+    )
+
+    assert result.unpriced == ["ADYEN.AS"]
+    assert result.kill_switch.tripped is True
+    assert result.kill_switch.tripped_on == date(2026, 11, 2)
+
+
+def test_an_unknown_switch_refuses_a_plan() -> None:
+    # @AC3
+    unknown = portfolio([call(1)], fills=[BIG], candles={"ASML.AS": []})
+    tripped = big({date(2026, 11, 5): 400.0})
+
+    refuse_when_unknown(big({}).kill_switch, [])
+    refuse_when_unknown(tripped.kill_switch, ["ADYEN.AS"])  # refuse_when_tripped's
+    with pytest.raises(PlanRefused) as refused:
+        refuse_when_unknown(unknown.kill_switch, unknown.unpriced)
+
+    message = str(refused.value)
+    assert "kill switch can't be judged" in message
+    assert "no prices are cached for ASML.AS" in message
+    assert "record nothing for a buy and say why in the report" in message
+    assert "task reset-kill-switch -- --accept-unknown" in message
