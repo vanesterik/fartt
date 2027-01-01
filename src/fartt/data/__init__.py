@@ -24,6 +24,7 @@ from fartt.data.sessions import (
     normalise_ticker,
     session_after,
     session_before,
+    session_close,
     session_on_or_before,
     sessions_in_range,
 )
@@ -98,6 +99,7 @@ __all__ = [
     "normalise_ticker",
     "session_after",
     "session_before",
+    "session_close",
     "session_on_or_before",
     "sessions_in_range",
 ]
