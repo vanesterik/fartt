@@ -303,6 +303,8 @@ INSTRUCTIONS = (
     "With decision, a recorded call's id, it draws that call instead: its entry, "
     "stop and target against the zones as they stood at the call, and the price "
     "since, up to the call's horizon. "
+    "An analysis draws both: the stock's chart after the numbers are read, and "
+    "the call's once it's recorded; neither counts for or against a call. "
     "get_market_regime says whether the US and the European market are "
     "risk-on, caution or risk-off, from an index's 200-day average and "
     "volatility: it describes conditions, it doesn't forecast. "

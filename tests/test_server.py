@@ -1298,6 +1298,15 @@ def test_the_instructions_say_a_recorded_call_can_be_drawn() -> None:
     )
 
 
+def test_the_instructions_say_an_analysis_draws_two_charts() -> None:
+    # @AC3 @AC4
+    sentences = server_module.INSTRUCTIONS.split(". ")
+    (sentence,) = [s for s in sentences if s.startswith("An analysis draws both")]
+    assert "the stock's chart after the numbers are read" in sentence
+    assert "the call's once it's recorded" in sentence
+    assert "neither counts for or against a call" in sentence
+
+
 def test_a_relative_assets_dir_is_relative_to_the_repository(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

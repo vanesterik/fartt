@@ -153,6 +153,28 @@ def test_a_failed_chart_never_stops_a_call() -> None:
     assert "A failed chart isn't stale data" in line
 
 
+def test_a_recorded_call_is_drawn_and_not_reconsidered() -> None:
+    # @AC4
+    text = section("Recording the call")
+    assert text.index("Call `record_decision`") < text.index(
+        "After recording a `buy` or a `pass`, call `render_chart(decision=<id>)`"
+    )
+    assert "with the `id` that `record_decision` returned" in text
+    assert "don't reconsider the call because of it" in text
+    assert "When nothing is recorded, draw no second chart" in text
+
+
+def test_the_report_gives_the_chart_after_the_call() -> None:
+    # @AC6
+    report = section("Report")
+    text = report[report.index("**Chart**") : report.index("**Market and sector**")]
+    assert "the full `path` of the call's chart" in text
+    assert "or of the stock's when nothing was recorded" in text
+    assert "whether the picture matched the numbers, and if not, what differed" in text
+    assert "why a chart failed" in text
+    assert "Don't describe the picture or name patterns" in text
+
+
 def test_the_checkin_and_the_opening_have_no_chart() -> None:
     # @AC7
     for text in (checkin_prompt(), opening_prompt()):
@@ -290,6 +312,7 @@ def test_the_report_sections_are_named_in_order() -> None:
     # @AC3
     assert REPORT_SECTIONS == (
         "The call",
+        "Chart",
         "Market and sector",
         "Fundamentals and events",
         "News",
