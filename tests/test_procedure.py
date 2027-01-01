@@ -536,8 +536,11 @@ def test_the_checkin_calls_its_tools_in_order() -> None:
         "get_performance",
         "get_market_regime",
         "get_macro_events",
+        "get_news",
     ]
-    positions = [CHECKIN.index(f"`{step.tool}()`") for step in CHECKIN_STEPS]
+    positions = [
+        CHECKIN.index(f"`{step.tool}({step.arguments})`") for step in CHECKIN_STEPS
+    ]
     assert positions == sorted(positions)
 
 
@@ -558,6 +561,7 @@ def test_the_checkin_report_sections_are_named_in_order() -> None:
         "Upcoming events",
         "Open positions",
         "Waiting plans",
+        "News on positions",
         "New scores",
         "Not scored yet",
         "The gate",
@@ -594,6 +598,7 @@ def test_checkin_tools_names_every_tool_the_checkin_uses() -> None:
         "get_performance",
         "get_market_regime",
         "get_macro_events",
+        "get_news",
     }
     for tool in checkin_tools():
         assert tool in CHECKIN
@@ -886,3 +891,95 @@ def test_the_report_has_the_news() -> None:
     assert "unconfirmed reports, marked as such" in text
     assert "what is missing or failed, and why" in text
     assert "Opinion articles aren't listed" in text
+
+
+def checkin_news() -> str:
+    """The check-in's rules for the news, up to the next heading."""
+    start = CHECKIN.index("## News\n")
+    return CHECKIN[start : CHECKIN.index("\n## ", start)]
+
+
+def checkin_news_report() -> str:
+    """What the report's section on the news holds."""
+    report = CHECKIN[CHECKIN.index("## Report") :]
+    start = report.index("**News on positions**")
+    return report[start : report.index("**New scores**")]
+
+
+def test_the_checkin_reads_the_news_of_the_portfolios_stocks() -> None:
+    # @AC3
+    (step,) = [x for x in CHECKIN.splitlines() if x.startswith("6. `")]
+    assert step.startswith("6. `get_news(ticker, days=7)`: ")
+    assert "once for each ticker in `get_portfolio`'s `open` and `waiting`" in step
+    assert "also when it's in both" in step
+    assert "With neither, don't call it" in step
+
+
+def test_the_checkin_and_the_analysis_share_what_an_event_is() -> None:
+    # @AC5
+    shared = [
+        line
+        for line in step_text(4).splitlines()
+        if line.startswith(
+            (
+                "- An event is:",
+                "- Not an event:",
+                "- A rumour",
+                "- Look in both",
+                "- Headlines and summaries",
+            )
+        )
+    ]
+    assert len(shared) == 5
+    lines = checkin_news().splitlines()
+    for line in shared:
+        assert line in lines
+
+
+def test_the_checkin_report_gives_each_event() -> None:
+    # @AC4
+    text = checkin_news_report()
+    assert "since `window.start`" in text
+    assert "a line per event" in text
+    assert "open position or a waiting plan" in text
+    assert "its date, source and link" in text
+    assert 'New events first, marked "new"' in text
+    assert "older ones after them, shorter" in text
+    assert "the earliest article on it has `is_new` true" in text
+    assert "a later article that repeats it doesn't make it new" in text
+    assert "one line that names the stocks without an event" in text
+    assert "News on positions (since 28 Dec)" in text
+    assert "AAA.AS, open position: new, 4 Jan: cuts its 2027 outlook" in text
+    assert "No events: CCC.MI, DDD" in text
+
+
+def test_the_checkin_marks_rumours_and_leaves_out_opinion() -> None:
+    # @AC5
+    text = checkin_news_report()
+    assert 'listed the same way, marked "unconfirmed"' in text
+    assert "Opinion articles are never listed" in text
+
+
+def test_news_leads_to_no_call_or_plan_in_the_checkin() -> None:
+    # @AC6
+    assert "risk-off or because of news" in CHECKIN
+    assert "speaks against holding the stock or against its waiting plan" in CHECKIN
+    rules = checkin_news()
+    assert "News closes, changes or cancels nothing" in rules
+    assert "only at its stop, its target or its horizon" in rules
+    assert "a waiting plan fills or expires by its own rules" in rules
+    assert "Never say that an event caused a price move" in rules
+
+
+def test_news_that_cant_be_read_is_reported_and_the_checkin_goes_on() -> None:
+    # @AC7
+    rules = checkin_news()
+    (failed,) = [x for x in rules.splitlines() if x.startswith("- `get_news` fails")]
+    assert "go on with the other stocks" in failed
+    assert "don't retry or look elsewhere" in failed
+    assert "Never fill in news from your own knowledge" in failed
+    text = checkin_news_report()
+    assert "could not be read, with the reason, never as" in text
+    assert "`window.covers_from` is later than `window.start`" in text
+    assert "the date its list starts" in text
+    assert "Not read: EEE.OL, the data provider is unreachable" in text

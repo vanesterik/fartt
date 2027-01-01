@@ -79,7 +79,7 @@ After the US close, start a session with `task analyse` and ask:
 > do the daily check-in
 ```
 
-It settles the paper positions, scores what's due, and reports the portfolio and the progress towards stage 2. It also reports the markets and the events ahead, and says when the list of dates needs a check.
+It settles the paper positions, scores what's due, and reports the portfolio and the progress towards stage 2. It also reports the markets and the events ahead, and says when the list of dates needs a check. It also lists the news of the last 7 days on the stocks you hold or have a waiting plan for.
 
 ### Good to know
 
