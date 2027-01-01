@@ -273,11 +273,21 @@ class Fill(BaseModel):
     decision_id: int = Field(description="The id of the call whose plan filled.")
     settled_at: datetime = Field(description="When the fill was settled (UTC).")
     session: date = Field(description="The session it filled on.")
-    price: float = Field(description="The fill price, in the stock's currency.")
+    price: float = Field(
+        description=(
+            "The fill price, in the stock's currency, as it traded on that "
+            "session: a later split doesn't change it."
+        )
+    )
     at_open: bool = Field(
         description="True when the session opened at or below the entry: filled at the open."
     )
-    shares: int = Field(description="The plan's shares.")
+    shares: float = Field(
+        description=(
+            "The plan's shares, times any split between the plan and the fill; "
+            "can hold a fraction."
+        )
+    )
     rate: float | None = Field(
         description=(
             "The session's EUR rate (units of the stock's currency per euro); "
@@ -307,12 +317,17 @@ class Exit(BaseModel):
     reason: ExitReason = Field(
         description="stop, target, or horizon: the close of the call's horizon_ends."
     )
-    price: float = Field(description="The exit price, in the stock's currency.")
+    price: float = Field(
+        description=(
+            "The exit price, in the stock's currency, as it traded on that "
+            "session: a later split doesn't change it."
+        )
+    )
     at_open: bool = Field(description="True when it closed at the session's open.")
     slippage: float = Field(
         description=(
             "stop − price when the session opened below the stop, in the "
-            "stock's currency; else 0."
+            "stock's currency and that session's prices; else 0."
         )
     )
     rate: float | None = Field(description="The session's EUR rate; null for EUR.")

@@ -909,9 +909,19 @@ class FilledPosition(BaseModel):
     id: int = Field(description="The call's id.")
     ticker: str = Field(description="The stock.")
     session: date = Field(description="The session it filled on.")
-    price: float = Field(description="The fill price, in the stock's currency.")
+    price: float = Field(
+        description=(
+            "The fill price, in the stock's currency, as it traded on that "
+            "session: a later split doesn't change it."
+        )
+    )
     at_open: bool = Field(description="True when filled at the session's open.")
-    shares: int = Field(description="The plan's shares.")
+    shares: float = Field(
+        description=(
+            "The plan's shares, times any split between the plan and the fill; "
+            "can hold a fraction."
+        )
+    )
     rate: float | None = Field(description="The session's EUR rate; null for EUR.")
     value: float = Field(description="shares × price, in EUR.")
     costs: LegCosts = Field(description="The buy leg's costs, itemised, in EUR.")
@@ -932,7 +942,12 @@ class ClosedPosition(BaseModel):
     ticker: str = Field(description="The stock.")
     session: date = Field(description="The session it closed on.")
     reason: ExitReason = Field(description="stop, target or horizon.")
-    price: float = Field(description="The exit price, in the stock's currency.")
+    price: float = Field(
+        description=(
+            "The exit price, in the stock's currency, as it traded on that "
+            "session: a later split doesn't change it."
+        )
+    )
     at_open: bool = Field(description="True when closed at the session's open.")
     slippage: float = Field(
         description="How far below the stop a gap closed it; else 0."
@@ -4476,8 +4491,10 @@ def build_server(
         above; a session reaching both counts as the stop), or at the close
         of the call's horizon_ends. Each leg pays its costs and converts at
         its own session's EUR rate, so a US leg settles the day after its
-        session. A fill, expiry or exit is stored once; a plan that can't
-        advance yet is listed with the reason, for a later run.
+        session. After a stock split a running plan goes on, split-adjusted; a
+        recorded fill or exit keeps the prices of its own session. A fill,
+        expiry or exit is stored once; a plan that can't advance yet is listed
+        with the reason, for a later run.
         """
         return _settle("settle_positions", cache, journal, risk_config).result
 
