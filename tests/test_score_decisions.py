@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -139,6 +139,29 @@ async def test_a_due_call_is_scored_and_stored(tmp_path: Path) -> None:
     assert len(lines) == 1
     assert lines[0]["decision_id"] == 1
     assert lines[0]["return"] == stock
+
+
+@pytest.mark.anyio
+async def test_a_call_recorded_while_open_is_scored_from_that_days_close(
+    tmp_path: Path,
+) -> None:
+    # @AC6
+    provider = fake()
+    cache = cache_for(provider, tmp_path)
+    seed(cache, past_call(recorded_at=datetime(2026, 9, 2, 12, 0, tzinfo=UTC)))
+
+    result = await score_decisions(cache)
+
+    start = date(2026, 9, 2)
+    stock = round(
+        close_on(provider, "ASML.AS", END) / close_on(provider, "ASML.AS", start) - 1, 6
+    )
+    (scored,) = result.structured_content["scored"]
+    assert scored["return"] == stock
+    assert scored["decision_session"] == "2026-09-01"
+    (line,) = score_lines(cache)
+    assert line["start"]["session"] == "2026-09-02"
+    assert line["benchmark"]["start"]["session"] == "2026-09-02"
 
 
 @pytest.mark.anyio

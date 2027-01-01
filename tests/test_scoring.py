@@ -160,6 +160,110 @@ def test_the_benchmark_ends_before_an_amsterdam_holiday() -> None:
     assert score.benchmark.return_ == 0.02
 
 
+NEXT = date(2026, 9, 2)
+DURING = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)  # Amsterdam is open
+
+
+@pytest.mark.parametrize(
+    "recorded_at",
+    [
+        datetime(2026, 9, 2, 7, 0, tzinfo=UTC),  # At the open
+        DURING,
+        datetime(2026, 9, 2, 15, 45, tzinfo=UTC),  # Closed, its candle not used yet
+    ],
+)
+def test_a_call_recorded_after_the_open_starts_at_that_days_close(
+    recorded_at: datetime,
+) -> None:
+    # @AC6
+    stock = candles({START: 100.0, NEXT: 104.0, END: 110.0})
+    benchmark = candles({START: 50.0, NEXT: 51.0, END: 52.0})
+    dividends = [Dividend(NEXT, 1.0), Dividend(END, 2.0)]
+
+    score = score_call(
+        decision(recorded_at=recorded_at), stock, dividends, benchmark, None, SCORED_AT
+    )
+
+    assert (score.start.session, score.start.close) == (NEXT, 104.0)
+    assert score.dividends == 2.0
+    assert score.return_ == round((110 + 2) / 104 - 1, 6)
+    assert (score.benchmark.start.session, score.benchmark.start.close) == (NEXT, 51.0)
+    assert score.benchmark.return_ == round(52 / 51 - 1, 6)
+    assert (score.end.session, score.benchmark.end.session) == (END, END)
+
+
+@pytest.mark.parametrize(
+    "recorded_at",
+    [
+        datetime(2026, 9, 1, 16, 0, tzinfo=UTC),  # START's candle is in
+        datetime(2026, 9, 2, 6, 59, 59, tzinfo=UTC),  # Before the next open
+    ],
+)
+def test_a_call_recorded_while_closed_starts_at_its_session(
+    recorded_at: datetime,
+) -> None:
+    # @AC7
+    score = score_call(
+        decision(recorded_at=recorded_at), STOCK, [], IWDA, None, SCORED_AT
+    )
+
+    assert score.start.session == score.benchmark.start.session == START
+
+
+def test_a_us_call_before_the_open_keeps_its_stamped_benchmark() -> None:
+    # @AC7: Amsterdam is open at 12:00 UTC, New York isn't
+    stock = candles({START: 100.0, END: 105.0})
+
+    score = score_call(apple(recorded_at=DURING), stock, [], IWDA, EURUSD, SCORED_AT)
+
+    assert score.start.session == score.benchmark.start.session == START
+
+
+def test_a_us_call_starts_the_rate_on_the_same_day() -> None:
+    # @AC6
+    during = datetime(2026, 9, 2, 15, 0, tzinfo=UTC)
+    stock = candles({START: 100.0, NEXT: 104.0, END: 105.0})
+    benchmark = candles({START: 50.0, NEXT: 51.0, END: 52.0})
+    rates = candles({START: 1.10, NEXT: 1.12, END: 1.13})
+
+    score = score_call(
+        apple(recorded_at=during), stock, [], benchmark, rates, SCORED_AT
+    )
+
+    assert (score.start.session, score.start.rate) == (NEXT, 1.12)
+    assert score.return_ == round(105 / 1.13 / (104 / 1.12) - 1, 6)
+
+
+def test_the_benchmark_starts_before_an_amsterdam_holiday() -> None:
+    # @AC6: on Easter Monday, 2027-03-29, NYSE trades and Euronext doesn't
+    thursday, monday = date(2027, 3, 25), date(2027, 3, 29)
+    end = date(2027, 4, 23)
+    call = apple(
+        recorded_at=datetime(2027, 3, 29, 15, 0, tzinfo=UTC),
+        decision_session=thursday,
+        horizon_ends=end,
+        benchmark=BenchmarkClose(
+            ticker="IWDA.AS", currency="EUR", session=thursday, close=50.0
+        ),
+    )
+    stock = candles({thursday: 100.0, monday: 102.0, end: 105.0})
+    benchmark = candles({thursday: 50.0, end: 51.0})
+    rates = candles({monday: 1.1, end: 1.1})
+
+    score = score_call(call, stock, [], benchmark, rates, SCORED_AT)
+
+    assert score.start.session == monday
+    assert score.benchmark.start.session == thursday
+
+
+def test_a_missing_close_on_the_day_it_was_recorded_is_named() -> None:
+    # @AC6
+    with pytest.raises(Unscorable) as raised:
+        score_call(decision(recorded_at=DURING), STOCK, [], IWDA, None, SCORED_AT)
+
+    assert str(raised.value) == "ASML.AS's close for 2026-09-02 isn't available yet"
+
+
 def test_a_missing_rate_falls_back_up_to_5_days() -> None:
     stock = candles({START: 100.0, END: 105.0})
     two_days = candles({START: 1.10, date(2026, 9, 27): 1.12, date(2026, 9, 30): 1.2})

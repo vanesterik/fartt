@@ -4225,8 +4225,9 @@ def build_server(
         check-in, and store the scores in the journal. A call is measured in
         EUR against IWDA.AS: the stock's return from its decision session to
         the horizon's end, with the dividends going ex in between, against
-        the benchmark's over the same span. A price in another currency is
-        converted at that day's EUR exchange-rate close (Yahoo's EURUSD=X),
+        the benchmark's over the same span. A call recorded after its exchange
+        opened that day is measured from that day's close instead. A price in
+        another currency is converted at that day's EUR exchange-rate close (Yahoo's EURUSD=X),
         which closes at midnight UTC, so a US call is scored the day after
         its horizon ends. It also scores every closed paper position, as a
         trade: its P&L after both legs' costs (dividends included) over the

@@ -3,12 +3,14 @@ Scoring a call: how the stock did against the benchmark over its horizon.
 
 Every return is in EUR, the account's currency and IWDA.AS's: a price in
 another currency is divided by that day's `EUR<CCY>=X` close (units of the
-currency per euro). The stock's return runs from `decision_session` to
-`horizon_ends`, with the dividends going ex after the first and up to and
-including the second added at face value, converted at the end's rate. The
-benchmark's runs from its own stamped session to its last session on or
-before `horizon_ends`; it's accumulating and priced in EUR, so its price is
-its whole return.
+currency per euro). The stock's return runs from `decision_session`, or from
+the next session when that had already opened at `recorded_at` (the agent may
+have seen its price), to `horizon_ends`, with the dividends going ex after the
+first and up to and including the second added at face value, converted at the
+end's rate. The benchmark's runs from its own stamped session, or in that case
+from its last session on or before that day, to its last session on or before
+`horizon_ends`; it's accumulating and priced in EUR, so its price is its whole
+return.
 
 Only what was known after the decision counts: closes come from the cached
 candles of those exact sessions (split-adjusted, so a split inside the
@@ -34,6 +36,8 @@ from fartt.data import (
     Candle,
     Dividend,
     calendar_for,
+    next_session_to_open,
+    session_after,
     session_on_or_before,
     sessions_in_range,
 )
@@ -83,11 +87,12 @@ def score_call(
     `Unscorable` naming the close or rate that's missing.
 
     """
-    start, end = decision.decision_session, decision.horizon_ends
+    start, benchmark_start = _scored_from(decision)
+    end = decision.horizon_ends
     start_close = _close(decision.ticker, candles, start)
     end_close = _close(decision.ticker, candles, end)
     benchmark_end = session_on_or_before(calendar_for(BENCHMARK), end)
-    benchmark_start_close = _close(BENCHMARK, benchmark, decision.benchmark.session)
+    benchmark_start_close = _close(BENCHMARK, benchmark, benchmark_start)
     benchmark_end_close = _close(BENCHMARK, benchmark, benchmark_end)
     start_rate = end_rate = None
     if rates is not None:
@@ -114,13 +119,21 @@ def score_call(
         return_=stock_return,
         benchmark=BenchmarkScore(
             ticker=BENCHMARK,
-            start=Leg(session=decision.benchmark.session, close=benchmark_start_close),
+            start=Leg(session=benchmark_start, close=benchmark_start_close),
             end=Leg(session=benchmark_end, close=benchmark_end_close),
             return_=benchmark_return,
         ),
         excess_return=excess,
         right=excess > 0 if decision.direction == "buy" else excess <= 0,
     )
+
+
+def _scored_from(decision: Decision) -> tuple[date, date]:
+    """The sessions whose closes the stock's and the benchmark's returns start from."""
+    following = session_after(decision.exchange, decision.decision_session, 1)
+    if next_session_to_open(decision.exchange, decision.recorded_at) <= following:
+        return decision.decision_session, decision.benchmark.session
+    return following, session_on_or_before(calendar_for(BENCHMARK), following)
 
 
 def score_plan(

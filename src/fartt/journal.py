@@ -205,11 +205,16 @@ class Score(BaseModel):
 
     decision_id: int = Field(description="The id of the call scored.")
     scored_at: datetime = Field(description="When the call was scored (UTC).")
-    start: Leg = Field(description="The stock at decision_session.")
+    start: Leg = Field(
+        description=(
+            "The stock at decision_session, or at the next session when that had "
+            "already opened when the call was recorded."
+        )
+    )
     end: Leg = Field(description="The stock at horizon_ends.")
     dividends: float = Field(
         description=(
-            "Dividends per share going ex after decision_session up to and "
+            "Dividends per share going ex after start's session up to and "
             "including horizon_ends, in the stock's currency."
         )
     )
