@@ -20,6 +20,7 @@ from fartt.data import (
     normalise_ticker,
     session_after,
     session_before,
+    session_close,
     session_on_or_before,
     sessions_in_range,
 )
@@ -248,3 +249,9 @@ def test_exchange_time_is_the_moment_in_the_exchanges_zone(
     local = exchange_time(exchange, utc(2027, 1, 27, 19, 0))
 
     assert (local.date(), local.hour, local.minute) == (date(2027, 1, 27), hour, 0)
+
+
+def test_session_close_is_the_scheduled_close_in_utc() -> None:  # @AC2
+    assert session_close("XAMS", date(2026, 10, 28)) == utc(2026, 10, 28, 16, 30)
+    # A short day before Christmas.
+    assert session_close("XNYS", date(2026, 12, 24)) == utc(2026, 12, 24, 18, 0)

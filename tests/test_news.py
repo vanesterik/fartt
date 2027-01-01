@@ -113,11 +113,13 @@ def test_the_groups_are_newest_first() -> None:  # @AC1 @AC2
         "source": "Reuters",
         "published": "2026-10-28T21:00:00Z",
         "link": "https://example.com/a",
+        "is_new": True,
     }
     assert result.window.model_dump(mode="json") == {
         "start": "2026-09-29T21:00:00Z",
         "end": "2026-10-29T21:00:00Z",
         "covers_from": "2026-09-29T21:00:00Z",
+        "new_since": "2026-10-28T16:30:00Z",
     }
     assert result.left_out.model_dump() == {"about_company": 0, "other": 0}
     assert result.note is None
@@ -275,3 +277,49 @@ def test_a_list_that_doesnt_reach_back_7_days_says_so() -> None:  # @AC1
     assert result.window.covers_from == NOW - days(2)
     assert result.note is not None
     assert "goes back only to 2026-10-27 21:00 UTC" in result.note
+
+
+@pytest.mark.parametrize(
+    ("ticker", "now", "since"),
+    [
+        # Thursday evening: Wednesday's close.
+        ("INGA.AS", (2026, 10, 29, 21, 0), (2026, 10, 28, 16, 30)),
+        # Thursday, before the close: Wednesday closed last, so Tuesday's.
+        ("INGA.AS", (2026, 10, 29, 16, 0), (2026, 10, 27, 16, 30)),
+        # Monday evening: Friday's close, each exchange its own.
+        ("INGA.AS", (2026, 10, 26, 21, 0), (2026, 10, 23, 15, 30)),
+        ("JPM", (2026, 10, 26, 21, 0), (2026, 10, 23, 20, 0)),
+        # Saturday: Friday closed last, so Thursday's.
+        ("INGA.AS", (2026, 10, 31, 12, 0), (2026, 10, 29, 16, 30)),
+        # The day after Thanksgiving, and the Monday after that short day.
+        ("JPM", (2026, 11, 27, 21, 0), (2026, 11, 25, 21, 0)),
+        ("JPM", (2026, 11, 30, 22, 0), (2026, 11, 27, 18, 0)),
+    ],
+)
+def test_news_is_new_since_the_close_before_the_newest(
+    ticker: str, now: tuple[int, ...], since: tuple[int, ...]
+) -> None:  # @AC2
+    year, month, day, hour, minute = now
+    moment = datetime(year, month, day, hour, minute, tzinfo=UTC)
+    year, month, day, hour, minute = since
+
+    result = calculate_news(CompanyNews("ING Groep N.V.", []), ticker, moment)
+
+    assert result.window.new_since == datetime(
+        year, month, day, hour, minute, tzinfo=UTC
+    )
+
+
+def test_each_item_says_whether_it_is_new() -> None:  # @AC2
+    since = NOW - datetime(2026, 10, 28, 16, 30, tzinfo=UTC)
+    second = timedelta(seconds=1)
+
+    result = news(
+        article("ING after the close", since - second),
+        article("ING at the close", since),
+        article("Banks rise", timedelta(hours=1)),
+        article("Rates fall", days(3)),
+    )
+
+    assert [i.is_new for i in result.about_company] == [True, False]
+    assert [i.is_new for i in result.other] == [True, False]

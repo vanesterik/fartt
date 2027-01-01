@@ -136,7 +136,7 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | I | `backtest_rule(rule)` | Return, hit rate, drawdown and trades after costs, with a walk-forward split |
 | L | `SaxoProvider` | Candles and quotes from Saxo's OpenAPI, behind the same `DataProvider` interface |
 | J | `place_order(plan)` | Places an approved plan's limit order and its stop through Saxo's OpenAPI |
-| K | `get_news(ticker, days)` | Headlines of the last 30 days, or fewer with `days`, with source, publication time and link, only from before the call, in two groups: the newest 15 that name the company and the newest 5 of the rest, with how many were left out |
+| K | `get_news(ticker, days)` | Headlines of the last 30 days, or fewer with `days`, with source, publication time and link, only from before the call, in two groups: the newest 15 that name the company and the newest 5 of the rest, each marked when it's new since the close before the newest one, with how many were left out |
 
 Tool names and outputs are settled in each epic's design; this table is the intent.
 

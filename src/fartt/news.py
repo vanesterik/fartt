@@ -15,7 +15,14 @@ from datetime import UTC, datetime, timedelta
 
 from pydantic import BaseModel, Field
 
-from fartt.data import Article, CompanyNews
+from fartt.data import (
+    Article,
+    CompanyNews,
+    calendar_for,
+    newest_closed_session,
+    session_before,
+    session_close,
+)
 
 WINDOW_DAYS = 30
 MAX_ABOUT_COMPANY = 15
@@ -57,6 +64,9 @@ class NewsItem(BaseModel):
     source: str = Field(description="The publisher.")
     published: datetime = Field(description="When it was published, UTC.")
     link: str = Field(description="The article's page.")
+    is_new: bool = Field(
+        description="Whether it was published after the window's new_since."
+    )
 
 
 class NewsWindow(BaseModel):
@@ -66,6 +76,12 @@ class NewsWindow(BaseModel):
         description=(
             "How far back the source's list goes inside the window: start, or the "
             "oldest item when that is later."
+        )
+    )
+    new_since: datetime = Field(
+        description=(
+            "From when news is new: the close of the session before the newest "
+            "closed one, on the stock's exchange, UTC."
         )
     )
 
@@ -103,6 +119,7 @@ def calculate_news(
     """
     now = now.astimezone(UTC).replace(microsecond=0)
     start = now - timedelta(days=days)
+    new_since = _new_since(ticker, now)
     # Nothing below sees an item that wasn't public yet.
     public = sorted(
         (a for a in data.articles if a.published <= now),
@@ -115,14 +132,16 @@ def calculate_news(
     for found in in_window:
         names_it = names_company(found.title, data.name, ticker)
         (named if names_it else rest).append(found)
-    about = [_item(a) for a in named[:MAX_ABOUT_COMPANY]]
-    other = [_item(a) for a in rest[:MAX_OTHER]]
+    about = [_item(a, new_since) for a in named[:MAX_ABOUT_COMPANY]]
+    other = [_item(a, new_since) for a in rest[:MAX_OTHER]]
     _fit(about, other)
     oldest = public[-1].published.replace(microsecond=0) if public else start
     covers_from = max(start, oldest)
     older = next((a for a in public if a.published < start), None)
     return StockNews(
-        window=NewsWindow(start=start, end=now, covers_from=covers_from),
+        window=NewsWindow(
+            start=start, end=now, covers_from=covers_from, new_since=new_since
+        ),
         about_company=about,
         other=other,
         left_out=LeftOut(
@@ -138,6 +157,12 @@ def calculate_news(
     )
 
 
+def _new_since(ticker: str, now: datetime) -> datetime:
+    exchange = calendar_for(ticker)
+    newest = newest_closed_session(exchange, now)
+    return session_close(exchange, session_before(exchange, newest, 1))
+
+
 def _without_repeats(newest_first: list[Article]) -> list[Article]:
     by_title: dict[str, Article] = {}
     for found in newest_first:
@@ -145,7 +170,7 @@ def _without_repeats(newest_first: list[Article]) -> list[Article]:
     return list(by_title.values())
 
 
-def _item(article: Article) -> NewsItem:
+def _item(article: Article, new_since: datetime) -> NewsItem:
     summary = article.summary
     if summary is not None:
         summary = textwrap.shorten(
@@ -157,6 +182,7 @@ def _item(article: Article) -> NewsItem:
         source=article.source,
         published=article.published,
         link=article.link,
+        is_new=article.published > new_since,
     )
 
 

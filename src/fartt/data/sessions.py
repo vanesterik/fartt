@@ -178,6 +178,11 @@ def session_before(exchange: str, day: date, count: int) -> date:
     return exchange_calendar(exchange).session_offset(day, -count).date()
 
 
+def session_close(exchange: str, day: date) -> datetime:
+    """When `day` (a session itself) closes on `exchange`, UTC. Short days count."""
+    return exchange_calendar(exchange).session_close(day).astimezone(UTC)
+
+
 def session_on_or_before(exchange: str, day: date) -> date:
     """The last session of `exchange` on or before `day`."""
     calendar = exchange_calendar(exchange)
