@@ -25,6 +25,7 @@ from fartt.constants import (
     HONOLULU_BLUE,
     IMPERIAL_RED_MAIN,
     PERSIAN_GREEN_MAIN,
+    ROYAL_PURPLE,
     SIGNAL_RED,
     YELLOW_SEA,
 )
@@ -43,6 +44,11 @@ SHADE_STEP = 0.4
 # The share of the width kept free for labels, and a label's height in pixels.
 LABEL_MARGIN = 0.16
 LABEL_HEIGHT = 18
+PLAN_COLORS = {"target": FOREST_GREEN, "entry": ROYAL_PURPLE, "stop": SIGNAL_RED}
+# The least share of the width left of a call's session, for its plan's labels,
+# and what the exit's label takes.
+PLAN_MARGIN = 0.12
+EXIT_MARGIN = 0.11
 
 # Agg draws off-screen: nothing may open a window.
 mpl.use("Agg")
@@ -77,6 +83,31 @@ class Band(NamedTuple):
     within_reach: bool
 
 
+class Mark(NamedTuple):
+    """A fill or exit to draw: its session, which is a drawn one, and price."""
+
+    session: date
+    price: float
+
+
+class PlanLines(NamedTuple):
+    """A trade plan's prices."""
+
+    target: float
+    entry: float
+    stop: float
+
+
+class CallMarks(NamedTuple):
+    """A recorded call to draw; its session is a drawn one."""
+
+    session: date
+    plan: PlanLines | None = None
+    fill: Mark | None = None
+    exit: Mark | None = None
+    exit_reason: str = ""
+
+
 class PriceView(NamedTuple):
     """The price axis' limits, and which bands are drawn within them."""
 
@@ -91,10 +122,11 @@ def price_view(
     count: int,
     averages: Sequence[int],
     bands: Sequence[Band] = (),
+    call: CallMarks | None = None,
 ) -> PriceView:
     """
-    The price axis over the last `count` candles, their averages and every band
-    within reach. A band beyond reach is drawn only if it fits in that range.
+    The price axis over the last `count` candles, their averages, the prices of
+    `call` and every band within reach. A band beyond reach is drawn only if it fits in that range.
     """
     drawn = candles[-count:]
     shown = [c.low for c in drawn] + [c.high for c in drawn]
@@ -103,6 +135,9 @@ def price_view(
     for band in bands:
         if band.within_reach:
             shown += [band.low, band.high]
+    if call is not None:
+        shown += call.plan or ()
+        shown += [mark.price for mark in (call.fill, call.exit) if mark]
     low, high = min(shown), max(shown)
     margin = (high - low) * 0.04 or abs(high) * 0.01 or 1.0
     low, high = low - margin, high + margin
@@ -160,22 +195,31 @@ def chart_title(
     return f"{ticker} - {short} ({currency}), {last.isoformat()}{marker}"
 
 
+def call_title(
+    ticker: str, call_id: int, direction: str, session: date, *, stale: bool
+) -> str:
+    """The title of a recorded call's chart, marked when the data is stale."""
+    marker = " [STALE]" if stale else ""
+    return f"{ticker} · call {call_id} · {direction} · {session.isoformat()}{marker}"
+
+
 def draw_candlestick_chart(
     candles: Sequence[Candle],
     count: int,
     averages: Sequence[int],
     title: str,
     bands: Sequence[Band] = (),
+    call: CallMarks | None = None,
 ) -> bytes:
     """
     A PNG of the last `count` candles with the SMAs of `averages`, calculated
-    over all of `candles`, the `bands` that `price_view` fits on the price panel
-    and volume below, reduced to a small palette.
+    over all of `candles`, the `bands` that `price_view` fits on the price panel,
+    a recorded `call` and volume below, reduced to a small palette.
     """
     buffer = io.BytesIO()
     with _DRAWING:
         try:
-            figure = build_figure(candles, count, averages, title, bands)
+            figure = build_figure(candles, count, averages, title, bands, call)
             # The price panel's only patches are the bands.
             fills = [to_rgb(p.get_facecolor()) for p in figure.axes[0].patches]
             figure.savefig(  # pyright: ignore[reportUnknownMemberType] -- savefig's kwargs are untyped upstream
@@ -198,6 +242,7 @@ def build_figure(
     averages: Sequence[int],
     title: str,
     bands: Sequence[Band] = (),
+    call: CallMarks | None = None,
 ) -> Figure:
     """The chart of `draw_candlestick_chart` as an open pyplot figure."""
     drawn = candles[-count:]
@@ -247,15 +292,20 @@ def build_figure(
             (0.02, 0.26, 0.91, 0.64) if volume else (0.02, 0.06, 0.91, 0.84)
         )
     # The limits are set so averages outside the candles' range stay in view.
-    view = price_view(candles, count, averages, bands)
+    view = price_view(candles, count, averages, bands, call)
     price.set_ylim(view.low, view.high)
+    edge = price.get_xlim()[1]
+    days = [c.date for c in drawn]
+    _make_room(price, view, call, days)
     if view.drawn:
-        _draw_bands(price, view, drawn[-1].date)
+        _draw_bands(price, view, edge, call.session if call else days[-1])
+    if call is not None:
+        _draw_call(price, view, edge, call, days)
     price.set_ylabel("")
     price.ticklabel_format(axis="y", style="plain", useOffset=False)
-    if lines:
+    if lines or (call and call.fill):
         price.legend(
-            loc="lower left", bbox_to_anchor=(-0.005, 1.0), ncols=3, frameon=False
+            loc="lower left", bbox_to_anchor=(-0.005, 1.0), ncols=4, frameon=False
         )
     if volume:
         for panel in axes[2:4]:
@@ -308,14 +358,35 @@ def _tint(color: str, share: float) -> tuple[float, float, float]:
     return red, green, blue
 
 
-def _draw_bands(price: Any, view: PriceView, session: date) -> None:
-    """The view's bands behind everything on the price panel, and their labels."""
+def _make_room(
+    price: Any, view: PriceView, call: CallMarks | None, days: Sequence[date]
+) -> None:
+    """
+    Widen the price panel for the labels: right of the last candle for bands and
+    a plan, whose lines need length there on a new call, and left of the call for
+    its plan.
+    """
     left, right = price.get_xlim()
-    price.set_xlim(left, left + (right - left) / (1 - LABEL_MARGIN))
-    panel_height = price.get_position().height * HEIGHT
+    plan = call.plan if call else None
+    if view.drawn or plan:
+        right = left + (right - left) / (1 - LABEL_MARGIN)
+    if call and plan:
+        called = days.index(call.session)
+        left = min(left, (called - PLAN_MARGIN * right) / (1 - PLAN_MARGIN))
+    price.set_xlim(left, right)
+
+
+def _label_height(price: Any, view: PriceView) -> float:
+    """LABEL_HEIGHT in units of the price axis."""
+    panel = price.get_position().height * HEIGHT
+    return LABEL_HEIGHT / panel * (view.high - view.low)
+
+
+def _draw_bands(price: Any, view: PriceView, edge: float, session: date) -> None:
+    """The view's bands behind everything on the price panel, labelled at `edge`."""
     centres = spread_labels(
         [(band.low + band.high) / 2 for band in view.drawn],
-        LABEL_HEIGHT / panel_height * (view.high - view.low),
+        _label_height(price, view),
         view.low,
         view.high,
     )
@@ -336,7 +407,7 @@ def _draw_bands(price: Any, view: PriceView, session: date) -> None:
             )
             # The fill behind the text hides the grid and the band's edges.
             price.text(
-                right,
+                edge,
                 centre,
                 f"{side[0].upper()} {band.low:g}-{band.high:g} · {band.strength}",
                 va="center",
@@ -350,3 +421,58 @@ def _draw_bands(price: Any, view: PriceView, session: date) -> None:
         transform=price.transAxes,
         ha="right",
     )
+
+
+def _draw_call(
+    price: Any, view: PriceView, edge: float, call: CallMarks, days: Sequence[date]
+) -> None:
+    """The call's session, its plan's lines from there on, and its fill and exit."""
+    called = days.index(call.session)
+    left, right = price.get_xlim()
+    price.axvline(called, color=BLACK, linestyle=":", linewidth=1.2, zorder=2.1)
+    white = {"facecolor": "white", "edgecolor": "none", "pad": 1}
+    height = _label_height(price, view)
+    if call.plan is not None:
+        centres = spread_labels(call.plan, height, view.low, view.high)
+        for (name, color), value, centre in zip(
+            PLAN_COLORS.items(), call.plan, centres, strict=True
+        ):
+            price.plot([called, right], [value, value], color=color, linewidth=1.5)
+            price.text(
+                called - 0.005 * (right - left),
+                centre,
+                f"{name.capitalize()} {value:g}",
+                color=color,
+                ha="right",
+                va="center",
+                fontsize=9,
+                bbox=white,
+            )
+    for mark, shape, label in ((call.fill, "^", "Fill"), (call.exit, "X", None)):
+        if mark is not None:
+            price.scatter(
+                days.index(mark.session),
+                mark.price,
+                s=70,
+                marker=shape,
+                color=ROYAL_PURPLE,
+                edgecolors="white",
+                linewidths=0.8,
+                zorder=4,
+                label=label,
+            )
+    if call.exit is not None:
+        x = days.index(call.exit.session)
+        fits = x + EXIT_MARGIN * (right - left) < edge
+        # Away from the nearest edge, and clear of a plan's label at its price.
+        up = call.exit.price < (view.low + view.high) / 2
+        price.text(
+            x,
+            call.exit.price + (1.2 if up else -1.2) * height,
+            f"Exit: {call.exit_reason}",
+            color=ROYAL_PURPLE,
+            ha="left" if fits else "right",
+            va="center",
+            fontsize=9,
+            bbox=white,
+        )
