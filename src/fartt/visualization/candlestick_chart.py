@@ -5,13 +5,15 @@ import textwrap
 import threading
 from collections.abc import Sequence
 from datetime import date
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import mplfinance as mpf
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
+from matplotlib.colors import to_rgb
 from matplotlib.figure import Figure
 from matplotlib.ticker import EngFormatter
 from PIL import Image
@@ -19,19 +21,24 @@ from talib import SMA
 
 from fartt.constants import (
     BLACK,
+    FOREST_GREEN,
     HONOLULU_BLUE,
     IMPERIAL_RED_MAIN,
     PERSIAN_GREEN_MAIN,
+    SIGNAL_RED,
     YELLOW_SEA,
 )
 from fartt.data import Candle
 
 WIDTH, HEIGHT = 1200, 750
 DPI = 100
-PALETTE_COLORS = 64
+PALETTE_COLORS = 256
 AVERAGE_COLORS = {20: YELLOW_SEA, 50: HONOLULU_BLUE, 200: BLACK}
 MAX_NAME = 50
 MAX_DATES = 7
+BAND_COLORS = {"support": FOREST_GREEN, "resistance": SIGNAL_RED}
+# The least a stronger zone is darker than a weaker one on its side.
+SHADE_STEP = 0.15
 
 # Agg draws off-screen: nothing may open a window.
 mpl.use("Agg")
@@ -52,6 +59,65 @@ _STYLE = mpf.make_mpf_style(
 )
 
 
+Side = Literal["support", "resistance"]
+
+
+class Band(NamedTuple):
+    """A support or resistance zone to draw."""
+
+    side: Side
+    low: float
+    high: float
+    strength: int
+    # Whether the price axis stretches to show it.
+    within_reach: bool
+
+
+class PriceView(NamedTuple):
+    """The price axis' limits, and which bands are drawn within them."""
+
+    low: float
+    high: float
+    drawn: list[Band]
+    off_chart: list[Band]
+
+
+def price_view(
+    candles: Sequence[Candle],
+    count: int,
+    averages: Sequence[int],
+    bands: Sequence[Band] = (),
+) -> PriceView:
+    """
+    The price axis over the last `count` candles, their averages and every band
+    within reach. A band beyond reach is drawn only if it fits in that range.
+    """
+    drawn = candles[-count:]
+    shown = [c.low for c in drawn] + [c.high for c in drawn]
+    for line in _average_lines(candles, count, averages).values():
+        shown += [float(v) for v in line if not np.isnan(v)]
+    for band in bands:
+        if band.within_reach:
+            shown += [band.low, band.high]
+    low, high = min(shown), max(shown)
+    margin = (high - low) * 0.04 or abs(high) * 0.01 or 1.0
+    low, high = low - margin, high + margin
+    fitting = [b for b in bands if low <= b.low and b.high <= high]
+    return PriceView(low, high, fitting, [b for b in bands if b not in fitting])
+
+
+def band_shades(strengths: Sequence[int]) -> list[float]:
+    """
+    How dark each zone of one side is: its strength as a fraction, raised where
+    needed to keep it SHADE_STEP above the next weaker zone's.
+    """
+    shades: dict[int, float] = {}
+    weaker = -SHADE_STEP
+    for strength in sorted(set(strengths)):
+        weaker = shades[strength] = max(strength / 100, weaker + SHADE_STEP)
+    return [shades[strength] for strength in strengths]
+
+
 def has_volume(candles: Sequence[Candle]) -> bool:
     """Whether any of the candles traded, which an exchange rate's never do."""
     return any(c.volume > 0 for c in candles)
@@ -67,16 +133,21 @@ def chart_title(
 
 
 def draw_candlestick_chart(
-    candles: Sequence[Candle], count: int, averages: Sequence[int], title: str
+    candles: Sequence[Candle],
+    count: int,
+    averages: Sequence[int],
+    title: str,
+    bands: Sequence[Band] = (),
 ) -> bytes:
     """
     A PNG of the last `count` candles with the SMAs of `averages`, calculated
-    over all of `candles`, and volume below, reduced to a small palette.
+    over all of `candles`, the `bands` that `price_view` fits on the price panel
+    and volume below, reduced to a small palette.
     """
     buffer = io.BytesIO()
     with _DRAWING:
         try:
-            build_figure(candles, count, averages, title).savefig(  # pyright: ignore[reportUnknownMemberType] -- savefig's kwargs are untyped upstream
+            build_figure(candles, count, averages, title, bands).savefig(  # pyright: ignore[reportUnknownMemberType] -- savefig's kwargs are untyped upstream
                 buffer, format="png", dpi=DPI
             )
         finally:
@@ -94,12 +165,15 @@ def draw_candlestick_chart(
 
 
 def build_figure(
-    candles: Sequence[Candle], count: int, averages: Sequence[int], title: str
+    candles: Sequence[Candle],
+    count: int,
+    averages: Sequence[int],
+    title: str,
+    bands: Sequence[Band] = (),
 ) -> Figure:
     """The chart of `draw_candlestick_chart` as an open pyplot figure."""
     drawn = candles[-count:]
-    closes = np.array([c.close for c in candles], dtype=np.float64)
-    lines = {p: SMA(closes, timeperiod=p)[-count:] for p in averages}
+    lines = _average_lines(candles, count, averages)
     frame = pd.DataFrame(
         {
             "Open": [c.open for c in drawn],
@@ -145,12 +219,10 @@ def build_figure(
             (0.02, 0.26, 0.91, 0.64) if volume else (0.02, 0.06, 0.91, 0.84)
         )
     # The limits are set so averages outside the candles' range stay in view.
-    shown = [c.low for c in drawn] + [c.high for c in drawn]
-    for line in lines.values():
-        shown += [float(v) for v in line if not np.isnan(v)]
-    low, high = min(shown), max(shown)
-    margin = (high - low) * 0.04 or abs(high) * 0.01 or 1.0
-    price.set_ylim(low - margin, high + margin)
+    view = price_view(candles, count, averages, bands)
+    price.set_ylim(view.low, view.high)
+    if view.drawn:
+        _draw_bands(price, view)
     price.set_ylabel("")
     price.ticklabel_format(axis="y", style="plain", useOffset=False)
     if lines:
@@ -169,3 +241,32 @@ def build_figure(
     bottom.set_xticks(ticks, [f"{drawn[i].date:%d %b %Y}" for i in ticks])
     figure.text(0.02, 0.955, title, fontsize=13, parse_math=False)
     return figure
+
+
+def _average_lines(
+    candles: Sequence[Candle], count: int, averages: Sequence[int]
+) -> dict[int, npt.NDArray[np.float64]]:
+    closes = np.array([c.close for c in candles], dtype=np.float64)
+    return {p: SMA(closes, timeperiod=p)[-count:] for p in averages}
+
+
+def _tint(color: str, share: float) -> tuple[float, float, float]:
+    """`color` mixed with white, opaque so overlaps don't add up."""
+    red, green, blue = (1 - (1 - part) * share for part in to_rgb(color))
+    return red, green, blue
+
+
+def _draw_bands(price: Any, view: PriceView) -> None:
+    """The view's bands behind everything on the price panel."""
+    for side, color in BAND_COLORS.items():
+        mine = [band for band in view.drawn if band.side == side]
+        shades = band_shades([band.strength for band in mine])
+        for band, shade in zip(mine, shades, strict=True):
+            price.axhspan(
+                band.low,
+                band.high,
+                facecolor=_tint(color, 0.05 + 0.3 * shade),
+                edgecolor=_tint(color, 0.75),
+                linewidth=1,
+                zorder=0.2,
+            )
