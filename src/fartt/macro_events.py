@@ -3,8 +3,8 @@ The macro events in the window a new plan's order could fill in, as pure
 functions over the operator's list (`events_config.py`).
 
 The window runs from now to the end of the day of the `VALID_FOR`-th session
-after the newest closed one on the stock's exchange. Events are named, never
-weighed.
+that opens after now on the stock's exchange: the sessions an order recorded
+now could fill in. Events are named, never weighed.
 
 """
 
@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from fartt.data import (
     exchange_date,
     exchange_time,
-    newest_closed_session,
+    next_session_to_open,
     session_after,
 )
 from fartt.events_config import (
@@ -80,10 +80,10 @@ class MacroEvents(BaseModel):
 
 
 def _window(exchange: str, now: datetime) -> EventWindow:
-    newest = newest_closed_session(exchange, now)
+    first = next_session_to_open(exchange, now)
     return EventWindow(
-        first=session_after(exchange, newest, 1),
-        last=session_after(exchange, newest, VALID_FOR),
+        first=first,
+        last=session_after(exchange, first, VALID_FOR - 1),
         sessions=VALID_FOR,
     )
 
