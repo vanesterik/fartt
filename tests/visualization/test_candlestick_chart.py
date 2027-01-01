@@ -1,26 +1,32 @@
 import io
 import itertools
 import random
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
-from typing import cast
+from typing import Any, cast
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import talib
 from matplotlib.colors import to_hex
+from matplotlib.figure import Figure
 from PIL import Image
 
+from fartt.constants import IMPERIAL_RED_MAIN, PERSIAN_GREEN_MAIN
 from fartt.data import Candle
+from fartt.technical import calculate_indicators
 from fartt.visualization.candlestick_chart import (
+    AVERAGE_COLORS,
     BAND_COLORS,
+    BOTTOM,
     PLAN_COLORS,
     SHADE_STEP,
     Band,
     CallMarks,
     Mark,
+    Momentum,
     PlanLines,
     band_shades,
     build_figure,
@@ -33,6 +39,8 @@ from fartt.visualization.candlestick_chart import (
 from tests.fakes import stock_candle
 
 AVERAGES = [20, 50, 200]
+CANDLE_COLORS = (PERSIAN_GREEN_MAIN, IMPERIAL_RED_MAIN)  # Up, down
+MOMENTUM: list[Momentum] = ["rsi", "macd"]
 
 
 def walk(count: int, volume: float = 1e6) -> list[Candle]:
@@ -103,7 +111,7 @@ def test_the_png_has_its_size_and_stays_small(count: int) -> None:
     png = draw_candlestick_chart(walk(800), count, AVERAGES, "Walk")
     assert len(png) < 60_000
     with Image.open(io.BytesIO(png)) as image:
-        assert (image.format, image.size) == ("PNG", (1200, 750))
+        assert (image.format, image.size) == ("PNG", (1200, 1000))
 
 
 def test_the_reduced_palette_keeps_the_colors_apart() -> None:
@@ -487,20 +495,180 @@ def test_a_pass_only_marks_its_session() -> None:
     assert price.get_ylim() == plain.get_ylim()
 
 
-def test_the_fullest_chart_keeps_its_size_and_colors() -> None:
-    # @AC1
-    candles = walk(800)
-    for count, ago in ((41, 20), (120, 60), (500, 60)):
-        call = called(candles, ago, 0)
-        png = draw_candlestick_chart(
-            candles, count, AVERAGES, "Call", crowded(candles), call
+def busy(count: int) -> list[Candle]:
+    """Candles that swing across the whole panel, the most a chart has to hold."""
+    rng = random.Random(1)
+    price, candles = 100.0, list[Candle]()
+    for i in range(count):
+        opened = price * (1 + rng.gauss(0, 0.01))
+        price = 100 + 0.9 * (opened - 100) + rng.gauss(0, 3)
+        candles.append(
+            Candle(
+                date(2023, 1, 2) + timedelta(days=i),
+                opened,
+                max(opened, price) * 1.01,
+                min(opened, price) * 0.99,
+                price,
+                rng.random() * 1e6,
+            )
         )
-        assert len(png) < 60_000
-        with Image.open(io.BytesIO(png)) as image:
-            colors = [c for _, c in image.convert("RGB").getcolors(1000) or []]
-        for name in PLAN_COLORS.values():
-            wanted = tuple(int(to_hex(name)[i : i + 2], 16) for i in (1, 3, 5))
-            assert min(max(abs(a - b) for a, b in zip(wanted, c)) for c in colors) <= 5
+    return candles
+
+
+@pytest.mark.parametrize("make", [walk, busy])
+@pytest.mark.parametrize("count", [20, 41, 60, 120, 250, 500])
+def test_the_fullest_chart_keeps_its_size_and_colors(
+    make: Callable[[int], list[Candle]], count: int
+) -> None:
+    # @AC7
+    candles = make(800)
+    call = called(candles, min(60, count // 2), 0)
+    png = draw_candlestick_chart(
+        candles, count, AVERAGES, "Call", crowded(candles), call, MOMENTUM
+    )
+    assert len(png) < 60_000
+    with Image.open(io.BytesIO(png)) as image:
+        assert image.size == (1200, 1000)
+        colors = {c for _, c in image.convert("RGB").getcolors(1000) or []}
+    for name in (*AVERAGE_COLORS.values(), *PLAN_COLORS.values(), *CANDLE_COLORS):
+        assert tuple(int(to_hex(name)[i : i + 2], 16) for i in (1, 3, 5)) in colors
+
+
+def panels(figure: Figure) -> dict[str, Any]:
+    """The momentum panels by name, from the text in their corner."""
+    return {
+        axes.texts[0].get_text().split()[0]: axes
+        for axes in figure.axes
+        if axes.texts and axes.texts[0].get_text().startswith(("RSI", "MACD"))
+    }
+
+
+@pytest.mark.parametrize("volume", [1e6, 0.0])
+@pytest.mark.parametrize("count", [20, 120, 500])
+def test_the_panels_share_the_price_panels_sessions(volume: float, count: int) -> None:
+    # @AC1 @AC4 @AC6
+    candles = walk(800, volume)
+    call = CallMarks(candles[-11].date)
+    figure = build_figure(
+        candles, count, AVERAGES, "T", crowded(candles), call, MOMENTUM
+    )
+    figure.canvas.draw()
+    drawn = figure.axes[::2]
+    assert len(drawn) == (4 if volume else 3)
+    tops = [axes.get_position().y1 for axes in drawn]
+    assert tops == sorted(tops, reverse=True)
+    for upper, lower in itertools.pairwise(drawn):
+        assert lower.get_position().y1 < upper.get_position().y0
+    for session in (0, count - 1):
+        across = {
+            round(float(axes.transData.transform((session, 0))[0]), 6) for axes in drawn
+        }
+        assert len(across) == 1
+    for axes in drawn:
+        dotted = [line for line in axes.get_lines() if line.get_linestyle() == ":"]
+        assert [list(line.get_xdata()) for line in dotted] == [[count - 11] * 2]
+    shown = [any(t.get_visible() for t in a.get_xticklabels()) for a in drawn]
+    assert shown == [False] * (len(drawn) - 1) + [True]
+
+
+def test_the_rsi_panel_has_its_line_limits_and_last_value() -> None:
+    # @AC2 @AC3
+    candles = walk(400)
+    closes = np.array([c.close for c in candles])
+    figure = build_figure(candles, 120, AVERAGES, "T", momentum=MOMENTUM)
+    rsi = panels(figure)["RSI"]
+    line, *levels = rsi.get_lines()
+    assert list(line.get_ydata()) == pytest.approx(list(talib.RSI(closes, 14)[-120:]))
+    assert [(list(x.get_ydata()), x.get_linestyle()) for x in levels] == [
+        ([30, 30], "--"),
+        ([70, 70], "--"),
+    ]
+    low, high = rsi.get_ylim()
+    assert low < 0 and high > 100
+    last = calculate_indicators(candles).rsi
+    assert last is not None
+    assert [t.get_text() for t in rsi.texts] == ["RSI 14", f"RSI {last.value}"]
+
+
+def test_the_macd_panel_has_its_lines_histogram_and_last_values() -> None:
+    # @AC2 @AC3
+    candles = walk(400)
+    closes = np.array([c.close for c in candles])
+    figure = build_figure(candles, 120, AVERAGES, "T", momentum=MOMENTUM)
+    macd = panels(figure)["MACD"]
+    expected = [series[-120:] for series in talib.MACD(closes, 12, 26, 9)]
+    line, signal, zero = macd.get_lines()
+    assert list(line.get_ydata()) == pytest.approx(list(expected[0]))
+    assert list(signal.get_ydata()) == pytest.approx(list(expected[1]))
+    assert list(zero.get_ydata()) == [0, 0]
+    assert line.get_color() != signal.get_color()
+    bars = [bar.get_height() for bar in macd.patches]
+    assert bars == pytest.approx(list(expected[2]))
+    for bar, value in zip(macd.patches, expected[2], strict=True):
+        up, down = CANDLE_COLORS
+        assert to_hex(bar.get_facecolor()).upper() == (up if value >= 0 else down)
+    last = calculate_indicators(candles).macd
+    assert last is not None
+    assert [t.get_text() for t in macd.texts] == [
+        "MACD 12, 26, 9",
+        f"MACD {last.line}",
+        f"Signal {last.signal}",
+        f"Histogram {last.histogram}",
+    ]
+    edges = [to_hex(t.get_bbox_patch().get_edgecolor()) for t in macd.texts[1:3]]
+    assert edges == [to_hex(line.get_color()), to_hex(signal.get_color())]
+
+
+@pytest.mark.parametrize("scale", [0.01, 1.0, 120.0])
+@pytest.mark.parametrize("count", [20, 500])
+def test_the_last_values_stand_clear_in_the_margin(scale: float, count: int) -> None:
+    # @AC3
+    candles = [
+        Candle(c.date, *(p * scale for p in c[1:5]), c.volume) for c in walk(800)
+    ]
+    # No zones and no call: the values make their own room.
+    figure = build_figure(candles, count, AVERAGES, "T", momentum=MOMENTUM)
+    figure.canvas.draw()
+    for axes in panels(figure).values():
+        last = axes.transData.transform((count - 0.5, 0))[0]
+        panel = axes.get_window_extent()
+        boxes = [t.get_bbox_patch().get_window_extent() for t in axes.texts[1:]]
+        for box in boxes:
+            assert last < box.x0 and box.x1 <= panel.x1
+            assert panel.y0 <= box.y0 + 1 and box.y1 <= panel.y1 + 1
+        boxes.sort(key=lambda box: box.y0)
+        assert all(a.y1 <= b.y0 + 1 for a, b in itertools.pairwise(boxes))
+
+
+@pytest.mark.parametrize(
+    ("momentum", "names"), [([], []), (["rsi"], ["RSI"]), (["macd"], ["MACD"])]
+)
+def test_a_panel_left_out_gives_its_height_to_the_others(
+    momentum: list[Momentum], names: list[str]
+) -> None:
+    # @AC5
+    candles = walk(400)
+    every = build_figure(candles, 120, AVERAGES, "T", momentum=MOMENTUM)
+    figure = build_figure(candles, 120, AVERAGES, "T", momentum=momentum)
+    assert list(panels(figure)) == names
+    assert figure.axes[0].get_position().height > every.axes[0].get_position().height
+    assert figure.axes[-1].get_position().y0 == pytest.approx(BOTTOM)
+
+
+def test_an_rsi_of_100_and_a_flat_macd_are_drawn() -> None:
+    day = date(2023, 1, 2)
+    rising = [stock_candle(day + timedelta(days=i), 100.0 + i) for i in range(60)]
+    flat = [stock_candle(day + timedelta(days=i), 5.0) for i in range(60)]
+    rsi = panels(build_figure(rising, 20, [20], "T", momentum=["rsi"]))["RSI"]
+    assert rsi.texts[1].get_text() == "RSI 100.0"
+    macd = panels(build_figure(flat, 20, [20], "T", momentum=["macd"]))["MACD"]
+    assert [t.get_text() for t in macd.texts[1:]] == [
+        "MACD 0.0",
+        "Signal 0.0",
+        "Histogram 0.0",
+    ]
+    low, high = macd.get_ylim()
+    assert low < 0 < high
 
 
 def test_the_title_of_a_call() -> None:

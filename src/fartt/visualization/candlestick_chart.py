@@ -1,9 +1,9 @@
-"""A stock's daily candles, moving averages and volume as a PNG, without I/O."""
+"""A stock's daily candles, averages, volume, RSI and MACD as a PNG, without I/O."""
 
 import io
 import textwrap
 import threading
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import date
 from typing import Any, Literal, NamedTuple
 
@@ -30,11 +30,25 @@ from fartt.constants import (
     YELLOW_SEA,
 )
 from fartt.data import Candle
+from fartt.technical.indicators import (
+    DEFAULT_CONFIG,
+    macd_lines,
+    round_value,
+    rsi_line,
+)
 
-WIDTH, HEIGHT = 1200, 750
+WIDTH, HEIGHT = 1200, 1000
 DPI = 100
-PALETTE_COLORS = 256
+PALETTE_COLORS = 48
 AVERAGE_COLORS = {20: YELLOW_SEA, 50: HONOLULU_BLUE, 200: BLACK}
+# The panels between TOP and BOTTOM, GAP apart, with their relative heights, all
+# as shares of the image.
+LEFT, PANEL_WIDTH = 0.02, 0.91
+TOP, BOTTOM, GAP = 0.925, 0.045, 0.015
+PANEL_HEIGHTS = {"price": 6, "volume": 1.3, "rsi": 1.5, "macd": 1.5}
+# Fixed, so charts can be compared: every RSI fits, 0 and 100 included.
+RSI_LIMITS = (-4, 104)
+MOMENTUM_COLORS = {"rsi": ROYAL_PURPLE, "macd": HONOLULU_BLUE, "signal": YELLOW_SEA}
 MAX_NAME = 50
 MAX_DATES = 7
 BAND_COLORS = {"support": FOREST_GREEN, "resistance": SIGNAL_RED}
@@ -49,6 +63,19 @@ PLAN_COLORS = {"target": FOREST_GREEN, "entry": ROYAL_PURPLE, "stop": SIGNAL_RED
 # and what the exit's label takes.
 PLAN_MARGIN = 0.12
 EXIT_MARGIN = 0.11
+
+# Every colour the panels, lines, candles and marks are drawn in, which the
+# palette holds as it is.
+INKS = (
+    BLACK,
+    FOREST_GREEN,
+    HONOLULU_BLUE,
+    IMPERIAL_RED_MAIN,
+    PERSIAN_GREEN_MAIN,
+    ROYAL_PURPLE,
+    SIGNAL_RED,
+    YELLOW_SEA,
+)
 
 # Agg draws off-screen: nothing may open a window.
 mpl.use("Agg")
@@ -70,6 +97,7 @@ _STYLE = mpf.make_mpf_style(
 
 
 Side = Literal["support", "resistance"]
+Momentum = Literal["rsi", "macd"]
 
 
 class Band(NamedTuple):
@@ -210,18 +238,23 @@ def draw_candlestick_chart(
     title: str,
     bands: Sequence[Band] = (),
     call: CallMarks | None = None,
+    momentum: Collection[Momentum] = (),
 ) -> bytes:
     """
     A PNG of the last `count` candles with the SMAs of `averages`, calculated
     over all of `candles`, the `bands` that `price_view` fits on the price panel,
-    a recorded `call` and volume below, reduced to a small palette.
+    a recorded `call`, volume below, and the panels of `momentum` under that,
+    reduced to a small palette.
     """
     buffer = io.BytesIO()
     with _DRAWING:
         try:
-            figure = build_figure(candles, count, averages, title, bands, call)
+            figure = build_figure(
+                candles, count, averages, title, bands, call, momentum
+            )
             # The price panel's only patches are the bands.
             fills = [to_rgb(p.get_facecolor()) for p in figure.axes[0].patches]
+            exact = [*map(to_rgb, INKS), *fills]
             figure.savefig(  # pyright: ignore[reportUnknownMemberType] -- savefig's kwargs are untyped upstream
                 buffer, format="png", dpi=DPI
             )
@@ -232,7 +265,7 @@ def draw_candlestick_chart(
     buffer.seek(0)
     small = io.BytesIO()
     with Image.open(buffer) as image:
-        _reduce(image.convert("RGB"), fills).save(small, format="png", optimize=True)
+        _reduce(image.convert("RGB"), exact).save(small, format="png", optimize=True)
     return small.getvalue()
 
 
@@ -243,6 +276,7 @@ def build_figure(
     title: str,
     bands: Sequence[Band] = (),
     call: CallMarks | None = None,
+    momentum: Collection[Momentum] = (),
 ) -> Figure:
     """The chart of `draw_candlestick_chart` as an open pyplot figure."""
     drawn = candles[-count:]
@@ -257,23 +291,49 @@ def build_figure(
         },
         index=pd.DatetimeIndex([c.date for c in drawn]),
     )
-    options: dict[str, Any] = {}
-    if lines:
-        # secondary_y: mplfinance otherwise moves a far-away average to a
-        # second, hidden axis.
-        options["addplot"] = [
+    volume = has_volume(drawn)
+    names = ["price", *(["volume"] if volume else [])]
+    names += [name for name in ("rsi", "macd") if name in momentum]
+    # secondary_y: mplfinance otherwise moves a far-away average to a second,
+    # hidden axis.
+    plots = [
+        mpf.make_addplot(
+            line,
+            color=AVERAGE_COLORS[period],
+            label=f"SMA {period}",
+            width=1.2,
+            secondary_y=False,
+        )
+        for period, line in lines.items()
+    ]
+    closes = np.array([c.close for c in candles], dtype=np.float64)
+    series: dict[str, npt.NDArray[np.float64]] = {}
+    if "rsi" in names:
+        series["rsi"] = rsi_line(closes)[-count:]
+        plots.append(_momentum_plot(series["rsi"], "rsi", names.index("rsi")))
+    if "macd" in names:
+        series["macd"], series["signal"], series["histogram"] = (
+            line[-count:] for line in macd_lines(closes)
+        )
+        panel = names.index("macd")
+        plots.append(
             mpf.make_addplot(
-                line,
-                color=AVERAGE_COLORS[period],
-                label=f"SMA {period}",
-                width=1.2,
+                series["histogram"],
+                type="bar",
+                color=[
+                    PERSIAN_GREEN_MAIN if value >= 0 else IMPERIAL_RED_MAIN
+                    for value in series["histogram"]
+                ],
+                panel=panel,
                 secondary_y=False,
             )
-            for period, line in lines.items()
-        ]
-    volume = has_volume(drawn)
+        )
+        plots += [_momentum_plot(series[n], n, panel) for n in ("macd", "signal")]
+    options: dict[str, Any] = {"addplot": plots} if plots else {}
     if volume:
-        options |= {"volume": True, "panel_ratios": (4, 1)}
+        options["volume"] = True
+    if len(names) > 1:
+        options["panel_ratios"] = tuple(PANEL_HEIGHTS[name] for name in names)
     figure, axes = mpf.plot(
         frame,
         type="candle",
@@ -284,41 +344,144 @@ def build_figure(
         **options,
     )
 
-    price, bottom = axes[0], axes[2] if volume else axes[0]
-    # The positions are fixed because mplfinance's own layout leaves an empty
-    # band on the left and cuts off the price labels on the right.
-    for panel in axes[:2]:
-        panel.set_position(
-            (0.02, 0.26, 0.91, 0.64) if volume else (0.02, 0.06, 0.91, 0.84)
-        )
+    # mplfinance gives each panel two axes, of which the second stays empty. The
+    # positions are fixed because its own layout leaves an empty band on the left
+    # and cuts off the price labels on the right.
+    panels = dict(zip(names, axes[::2], strict=True))
+    unit = (TOP - BOTTOM - GAP * (len(names) - 1)) / sum(
+        PANEL_HEIGHTS[name] for name in names
+    )
+    top = TOP
+    for i, name in enumerate(names):
+        height = PANEL_HEIGHTS[name] * unit
+        for panel in axes[2 * i : 2 * i + 2]:
+            panel.set_position((LEFT, top - height, PANEL_WIDTH, height))
+            panel.set_ylabel("")
+        # Smooth edges on hundreds of candles and bars make the file too large
+        # for its limit.
+        for artist in [*panels[name].collections, *panels[name].patches]:
+            artist.set_antialiased(False)
+        top -= height + GAP
+
+    price = panels["price"]
     # The limits are set so averages outside the candles' range stay in view.
     view = price_view(candles, count, averages, bands, call)
     price.set_ylim(view.low, view.high)
     edge = price.get_xlim()[1]
     days = [c.date for c in drawn]
-    _make_room(price, view, call, days)
+    _make_room(price, view, call, days, labels=bool(series))
     if view.drawn:
         _draw_bands(price, view, edge, call.session if call else days[-1])
     if call is not None:
+        for panel in panels.values():
+            panel.axvline(
+                days.index(call.session),
+                color=BLACK,
+                linestyle=":",
+                linewidth=1.2,
+                zorder=2.1,
+            )
         _draw_call(price, view, edge, call, days)
-    price.set_ylabel("")
     price.ticklabel_format(axis="y", style="plain", useOffset=False)
     if lines or (call and call.fill):
         price.legend(
             loc="lower left", bbox_to_anchor=(-0.005, 1.0), ncols=4, frameon=False
         )
     if volume:
-        for panel in axes[2:4]:
-            panel.set_position((0.02, 0.06, 0.91, 0.18))
+        bottom = panels["volume"]
         bottom.set_ylim(0, max(c.volume for c in drawn) * 1.05)
         bottom.yaxis.set_major_formatter(EngFormatter(sep=""))
-        bottom.set_ylabel("")
-        bottom.text(0.005, 0.95, "Volume", transform=bottom.transAxes, va="top")
+        _name_panel(bottom, "Volume")
+    if "rsi" in panels:
+        _finish_rsi(panels["rsi"], series["rsi"], edge)
+    if "macd" in panels:
+        _finish_macd(
+            panels["macd"],
+            {"macd": series["macd"], "signal": series["signal"]},
+            series["histogram"],
+            edge,
+        )
     last = len(drawn) - 1
     ticks = sorted({round(i * last / (MAX_DATES - 1)) for i in range(MAX_DATES)})
-    bottom.set_xticks(ticks, [f"{drawn[i].date:%d %b %Y}" for i in ticks])
-    figure.text(0.02, 0.955, title, fontsize=13, parse_math=False)
+    panels[names[-1]].set_xticks(ticks, [f"{drawn[i].date:%d %b %Y}" for i in ticks])
+    figure.text(LEFT, 0.966, title, fontsize=13, parse_math=False)
     return figure
+
+
+def _momentum_plot(
+    line: npt.NDArray[np.float64], name: str, panel: int
+) -> dict[str, Any]:
+    return mpf.make_addplot(
+        line, color=MOMENTUM_COLORS[name], width=1.2, panel=panel, secondary_y=False
+    )
+
+
+def _name_panel(panel: Any, name: str) -> None:
+    panel.text(0.005, 0.95, name, transform=panel.transAxes, va="top")
+
+
+def _finish_rsi(panel: Any, line: npt.NDArray[np.float64], edge: float) -> None:
+    """The RSI panel's limits, its overbought and oversold lines and last value."""
+    config = DEFAULT_CONFIG.rsi
+    panel.set_ylim(*RSI_LIMITS)
+    panel.set_yticks([config.oversold, config.overbought])
+    for level in (config.oversold, config.overbought):
+        panel.axhline(level, color=BLACK, linestyle="--", linewidth=0.8, zorder=1)
+    _name_panel(panel, f"RSI {config.period}")
+    _label_values(panel, {"RSI": (line[-1], MOMENTUM_COLORS["rsi"])}, edge)
+
+
+def _finish_macd(
+    panel: Any,
+    lines: dict[str, npt.NDArray[np.float64]],
+    histogram: npt.NDArray[np.float64],
+    edge: float,
+) -> None:
+    """The MACD panel's limits, its zero line and the last values, named."""
+    config = DEFAULT_CONFIG.macd
+    shown = np.concatenate([*lines.values(), histogram, [0.0]])
+    low, high = float(np.nanmin(shown)), float(np.nanmax(shown))
+    margin = (high - low) * 0.08 or 1.0
+    panel.set_ylim(low - margin, high + margin)
+    panel.ticklabel_format(axis="y", style="plain", useOffset=False)
+    panel.axhline(0, color=BLACK, linewidth=0.8, zorder=1)
+    _name_panel(
+        panel,
+        f"MACD {config.fast_period}, {config.slow_period}, {config.signal_period}",
+    )
+    last = histogram[-1]
+    _label_values(
+        panel,
+        {
+            "MACD": (lines["macd"][-1], MOMENTUM_COLORS["macd"]),
+            "Signal": (lines["signal"][-1], MOMENTUM_COLORS["signal"]),
+            "Histogram": (last, PERSIAN_GREEN_MAIN if last >= 0 else IMPERIAL_RED_MAIN),
+        },
+        edge,
+    )
+
+
+def _label_values(
+    panel: Any, values: dict[str, tuple[float, str]], edge: float
+) -> None:
+    """Each name with its value at `edge`, in a box of its line's colour."""
+    low, high = panel.get_ylim()
+    centres = spread_labels(
+        [value for value, _ in values.values()],
+        _label_height(panel, low, high),
+        low,
+        high,
+    )
+    for (name, (value, color)), centre in zip(values.items(), centres, strict=True):
+        panel.text(
+            edge,
+            centre,
+            # Adding 0.0 turns a rounded -0.0 into 0.0.
+            f"{name} {round_value(value) + 0.0}",
+            va="center",
+            fontsize=9,
+            bbox={"facecolor": "white", "edgecolor": color, "pad": 1},
+        )
 
 
 def _average_lines(
@@ -336,10 +499,9 @@ def _reduce(
     reduced = image.quantize(
         PALETTE_COLORS - len(exact), method=Image.Quantize.FASTOCTREE
     )
-    if not exact:
-        return reduced
-    # The reduction merges tints as close as two bands' fills, and Pillow's
-    # mapping to a given palette is only approximate, so their pixels are set here.
+    # The reduction shifts the lines' colours and merges tints as close as two
+    # bands' fills, and Pillow's mapping to a given palette is only approximate, so
+    # their pixels are set here.
     palette = reduced.getpalette() or []
     pixels = np.asarray(image, dtype=np.int16)
     indices = np.array(reduced)
@@ -359,16 +521,21 @@ def _tint(color: str, share: float) -> tuple[float, float, float]:
 
 
 def _make_room(
-    price: Any, view: PriceView, call: CallMarks | None, days: Sequence[date]
+    price: Any,
+    view: PriceView,
+    call: CallMarks | None,
+    days: Sequence[date],
+    *,
+    labels: bool,
 ) -> None:
     """
-    Widen the price panel for the labels: right of the last candle for bands and
-    a plan, whose lines need length there on a new call, and left of the call for
-    its plan.
+    Widen the panels, which share their dates, for the labels: right of the last
+    candle for bands, `labels` of other panels and a plan, whose lines need length
+    there on a new call, and left of the call for its plan.
     """
     left, right = price.get_xlim()
     plan = call.plan if call else None
-    if view.drawn or plan:
+    if view.drawn or plan or labels:
         right = left + (right - left) / (1 - LABEL_MARGIN)
     if call and plan:
         called = days.index(call.session)
@@ -376,17 +543,17 @@ def _make_room(
     price.set_xlim(left, right)
 
 
-def _label_height(price: Any, view: PriceView) -> float:
-    """LABEL_HEIGHT in units of the price axis."""
-    panel = price.get_position().height * HEIGHT
-    return LABEL_HEIGHT / panel * (view.high - view.low)
+def _label_height(panel: Any, low: float, high: float) -> float:
+    """LABEL_HEIGHT in units of the panel's axis, which runs from `low` to `high`."""
+    pixels = panel.get_position().height * HEIGHT
+    return LABEL_HEIGHT / pixels * (high - low)
 
 
 def _draw_bands(price: Any, view: PriceView, edge: float, session: date) -> None:
     """The view's bands behind everything on the price panel, labelled at `edge`."""
     centres = spread_labels(
         [(band.low + band.high) / 2 for band in view.drawn],
-        _label_height(price, view),
+        _label_height(price, view.low, view.high),
         view.low,
         view.high,
     )
@@ -426,12 +593,11 @@ def _draw_bands(price: Any, view: PriceView, edge: float, session: date) -> None
 def _draw_call(
     price: Any, view: PriceView, edge: float, call: CallMarks, days: Sequence[date]
 ) -> None:
-    """The call's session, its plan's lines from there on, and its fill and exit."""
+    """The call's plan from its session on, and its fill and exit."""
     called = days.index(call.session)
     left, right = price.get_xlim()
-    price.axvline(called, color=BLACK, linestyle=":", linewidth=1.2, zorder=2.1)
     white = {"facecolor": "white", "edgecolor": "none", "pad": 1}
-    height = _label_height(price, view)
+    height = _label_height(price, view.low, view.high)
     if call.plan is not None:
         centres = spread_labels(call.plan, height, view.low, view.high)
         for (name, color), value, centre in zip(
