@@ -39,6 +39,9 @@ MAX_DATES = 7
 BAND_COLORS = {"support": FOREST_GREEN, "resistance": SIGNAL_RED}
 # The least a stronger zone is darker than a weaker one on its side.
 SHADE_STEP = 0.15
+# The share of the width kept free for labels, and a label's height in pixels.
+LABEL_MARGIN = 0.16
+LABEL_HEIGHT = 18
 
 # Agg draws off-screen: nothing may open a window.
 mpl.use("Agg")
@@ -116,6 +119,26 @@ def band_shades(strengths: Sequence[int]) -> list[float]:
     for strength in sorted(set(strengths)):
         weaker = shades[strength] = max(strength / 100, weaker + SHADE_STEP)
     return [shades[strength] for strength in strengths]
+
+
+def spread_labels(
+    centres: Sequence[float], height: float, low: float, high: float
+) -> list[float]:
+    """
+    Centres for labels of `height`, in the order given, moved as far as needed
+    so none overlap and all lie between `low` and `high`.
+    """
+    order = sorted(range(len(centres)), key=lambda i: centres[i])
+    placed = list(centres)
+    floor = low + height / 2
+    for i in order:
+        placed[i] = max(placed[i], floor)
+        floor = placed[i] + height
+    ceiling = high - height / 2
+    for i in reversed(order):
+        placed[i] = min(placed[i], ceiling)
+        ceiling = placed[i] - height
+    return placed
 
 
 def has_volume(candles: Sequence[Candle]) -> bool:
@@ -222,7 +245,7 @@ def build_figure(
     view = price_view(candles, count, averages, bands)
     price.set_ylim(view.low, view.high)
     if view.drawn:
-        _draw_bands(price, view)
+        _draw_bands(price, view, drawn[-1].date)
     price.set_ylabel("")
     price.ticklabel_format(axis="y", style="plain", useOffset=False)
     if lines:
@@ -256,17 +279,45 @@ def _tint(color: str, share: float) -> tuple[float, float, float]:
     return red, green, blue
 
 
-def _draw_bands(price: Any, view: PriceView) -> None:
-    """The view's bands behind everything on the price panel."""
+def _draw_bands(price: Any, view: PriceView, session: date) -> None:
+    """The view's bands behind everything on the price panel, and their labels."""
+    left, right = price.get_xlim()
+    price.set_xlim(left, left + (right - left) / (1 - LABEL_MARGIN))
+    panel_height = price.get_position().height * HEIGHT
+    centres = spread_labels(
+        [(band.low + band.high) / 2 for band in view.drawn],
+        LABEL_HEIGHT / panel_height * (view.high - view.low),
+        view.low,
+        view.high,
+    )
     for side, color in BAND_COLORS.items():
-        mine = [band for band in view.drawn if band.side == side]
-        shades = band_shades([band.strength for band in mine])
-        for band, shade in zip(mine, shades, strict=True):
+        mine = [
+            (b, y) for b, y in zip(view.drawn, centres, strict=True) if b.side == side
+        ]
+        shades = band_shades([band.strength for band, _ in mine])
+        for (band, centre), shade in zip(mine, shades, strict=True):
+            fill = _tint(color, 0.05 + 0.3 * shade)
             price.axhspan(
                 band.low,
                 band.high,
-                facecolor=_tint(color, 0.05 + 0.3 * shade),
+                facecolor=fill,
                 edgecolor=_tint(color, 0.75),
                 linewidth=1,
                 zorder=0.2,
             )
+            # The fill behind the text hides the grid and the band's edges.
+            price.text(
+                right,
+                centre,
+                f"{side[0].upper()} {band.low:g}-{band.high:g} · {band.strength}",
+                va="center",
+                fontsize=9,
+                bbox={"facecolor": fill, "edgecolor": "none", "pad": 1},
+            )
+    price.text(
+        1.0,
+        1.02,
+        f"Zones as of {session.isoformat()}",
+        transform=price.transAxes,
+        ha="right",
+    )
