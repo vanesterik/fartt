@@ -21,6 +21,10 @@ until the next reset, which starts the peak again from the value at the
 reset. The open-position limit counts open positions and waiting plans
 together. Pure functions, no I/O.
 
+The journal keeps a fill as it was recorded. Cached prices and dividends are
+split-adjusted, so a position is valued on its filled shares times the splits
+after the fill session, with its prices on today's scale.
+
 """
 
 from bisect import bisect_right
@@ -34,10 +38,12 @@ from pydantic import BaseModel, Field
 from fartt.data import (
     Candle,
     Dividend,
+    Split,
     fx_pair,
     newest_closed_session,
     sessions_in_range,
 )
+from fartt.fundamentals import split_factor
 from fartt.journal import Decision, Exit, ExitReason, Fill, Positions, Reset
 from fartt.positions import order_window
 from fartt.risk_config import Costs, Limits
@@ -55,6 +61,7 @@ class Market(NamedTuple):
 
     candles: Mapping[str, Sequence[Candle]]  # Oldest first
     dividends: Mapping[str, Sequence[Dividend]]
+    splits: Mapping[str, Sequence[Split]]
 
 
 class Totals(BaseModel):
@@ -266,7 +273,7 @@ def _cents(value: float) -> float:
 
 
 def _sale(
-    shares: int,
+    shares: float,
     price: float,
     rate: float | None,
     decision: Decision,
@@ -287,7 +294,7 @@ def _sale(
 
 def _dividends(
     dividends: Sequence[Dividend],
-    shares: int,
+    shares: float,
     after: date,
     until: date,
     rate: float | None,
@@ -339,6 +346,16 @@ def _staleness(
     )
 
 
+def _shares_now(fill: Fill, splits: Sequence[Split]) -> float:
+    """The filled shares, times the splits after the fill session."""
+    return fill.shares * split_factor(splits, fill.session)
+
+
+def _price_now(price: float, since: date, splits: Sequence[Split]) -> float:
+    """A price from `since`, divided by the splits after it, on today's scale."""
+    return round(price / split_factor(splits, since), PRICE_DECIMALS)
+
+
 class _Valued(NamedTuple):
     holding: Holding
     risk: float
@@ -354,6 +371,10 @@ def _hold(
     not_updated: AbstractSet[str],
 ) -> _Valued:
     candles = market.candles.get(decision.ticker, [])
+    splits = market.splits.get(decision.ticker, [])
+    shares = _shares_now(fill, splits)
+    entry = _price_now(fill.price, fill.session, splits)
+    stop = _price_now(plan.stop, plan.based_on, splits)
     warnings: list[str] = []
     if candles:
         last_session = candles[-1].date
@@ -362,7 +383,7 @@ def _hold(
     else:
         # The stock cache is safe to delete; an unreachable provider can't
         # refill it, so the fill is the newest price known.
-        last_session, close = fill.session, fill.price
+        last_session, close = fill.session, entry
         stale = (
             f"Nothing is cached for {decision.ticker} and it couldn't be "
             f"brought up to date; it's valued at its fill price of "
@@ -378,10 +399,10 @@ def _hold(
         )
         if warning is not None:
             warnings.append(warning)
-    value = _sale(fill.shares, close, rate, decision, costs)
+    value = _sale(shares, close, rate, decision, costs)
     dividends = _dividends(
         market.dividends.get(decision.ticker, []),
-        fill.shares,
+        shares,
         fill.session,
         last_session,
         rate,
@@ -418,7 +439,7 @@ def _hold(
         is_current=stale is None,
         warning=" ".join(warnings) or None,
     )
-    risk = _cents(value - _sale(fill.shares, plan.stop, rate, decision, costs))
+    risk = _cents(value - _sale(shares, stop, rate, decision, costs))
     return _Valued(holding, risk)
 
 
@@ -492,10 +513,11 @@ def _value_on(
             except Unscorable:
                 return None
         close = round(candles[index - 1].close, PRICE_DECIMALS)
-        total += _sale(fill.shares, close, rate, decision, costs)
+        shares = _shares_now(fill, market.splits.get(decision.ticker, []))
+        total += _sale(shares, close, rate, decision, costs)
         total += _dividends(
             market.dividends.get(decision.ticker, []),
-            fill.shares,
+            shares,
             fill.session,
             day,
             rate,
