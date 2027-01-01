@@ -113,9 +113,9 @@ def listed(content: dict[str, Any]) -> list[tuple[str, str, str]]:
                 ("us_jobs", "2027-02-05", "08:30"),
             ],
         ),
-        # The minute itself still counts, a minute later it's over
+        # Before the open, today is the first session
         (
-            at("2027-02-04", "13:15"),
+            at("2027-02-04", "07:59"),
             "ASML.AS",
             ("2027-02-04", "2027-02-10"),
             [
@@ -123,11 +123,26 @@ def listed(content: dict[str, Any]) -> list[tuple[str, str, str]]:
                 ("us_jobs", "2027-02-05", "14:30"),
             ],
         ),
+        # While open, tomorrow is. The minute itself still counts, a minute
+        # later it's over
+        (
+            at("2027-02-04", "13:15"),
+            "ASML.AS",
+            ("2027-02-05", "2027-02-11"),
+            [
+                ("ecb_rate_decision", "2027-02-04", "14:15"),
+                ("us_jobs", "2027-02-05", "14:30"),
+                ("us_cpi", "2027-02-11", "14:30"),
+            ],
+        ),
         (
             at("2027-02-04", "13:16"),
             "ASML.AS",
-            ("2027-02-04", "2027-02-10"),
-            [("us_jobs", "2027-02-05", "14:30")],
+            ("2027-02-05", "2027-02-11"),
+            [
+                ("us_jobs", "2027-02-05", "14:30"),
+                ("us_cpi", "2027-02-11", "14:30"),
+            ],
         ),
         # The evening of the last day, after the close
         (
@@ -173,7 +188,7 @@ async def test_the_events_up_to_the_end_of_the_fifth_session(
     window: tuple[str, str],
     expected: list[tuple[str, str, str]],
 ) -> None:
-    # @AC1 @AC6
+    # @AC1 @AC6 @AC8
     content = await events(tmp_path, now, ticker)
 
     assert content["ticker"] == ticker
@@ -268,7 +283,7 @@ async def test_no_events_with_an_unknown_kind_is_null(tmp_path: Path) -> None:
     # @AC3
     file = cpi_through(tmp_path, "2027-01-28")
 
-    content = await events(tmp_path, at("2027-01-28", "12:00"), file=file)
+    content = await events(tmp_path, at("2027-01-28", "07:00"), file=file)
 
     assert content["events"] is None
     assert [kind["kind"] for kind in content["unknown"]] == ["us_cpi"]
@@ -302,7 +317,7 @@ async def test_an_overdue_check_warns_with_its_age_and_page(tmp_path: Path) -> N
 @pytest.mark.anyio
 async def test_a_check_of_30_days_ago_doesnt_warn(tmp_path: Path) -> None:
     # @AC5
-    content = await events(tmp_path, at("2027-01-28", "12:00"))
+    content = await events(tmp_path, at("2027-01-28", "07:00"))
 
     assert content["events"] == []
     assert content["warning"] is None
