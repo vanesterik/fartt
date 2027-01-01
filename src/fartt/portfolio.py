@@ -261,6 +261,12 @@ class Portfolio(BaseModel):
             "theirs isn't cached yet."
         )
     )
+    unpriced: list[str] = Field(
+        description=(
+            "Stocks and rates a valuation day since the last reset needs, "
+            "without any cached candles."
+        )
+    )
     kill_switch: KillSwitch
     limits: PositionLimit
     newest_valuation: date | None = Field(
@@ -529,6 +535,22 @@ def _value_on(
     return _cents(total)
 
 
+def _unpriced_on(day: date, held: Sequence[_Held], market: Market) -> list[str]:
+    """
+    The stocks and rates a position open at `day`'s close is valued on that
+    have no cached candles at all: the stock cache was deleted. One sold on
+    the day counts as cash, so it needs none.
+
+    """
+    return [
+        ticker
+        for decision, fill, exit in held
+        if fill.session <= day and (exit is None or exit.session > day)
+        for ticker in (decision.ticker, fx_pair(decision.currency))
+        if ticker is not None and not market.candles.get(ticker)
+    ]
+
+
 class _Watch(NamedTuple):
     """The peak and the kill switch over the valuation days since a reset."""
 
@@ -538,6 +560,7 @@ class _Watch(NamedTuple):
     tripped_on: date | None
     drawdown_at_trip: float | None
     newest: date | None
+    unpriced: list[str]
 
 
 def _watch(
@@ -555,8 +578,9 @@ def _watch(
     session) after `since`'s session, and at least the value at `since`
     (the starting capital without one); its session;
     how many of those days were skipped; the first day whose value is at
-    or below the running peak less `threshold`, with its drawdown; and the
-    newest day valued.
+    or below the running peak less `threshold`, with its drawdown; the
+    newest day valued; and the tickers without any cached candles that a
+    day needs (`_unpriced_on`), whose days are skipped too.
 
     """
     sessions: dict[str, set[date]] = {}
@@ -575,9 +599,15 @@ def _watch(
     peak_session = since.session if since is not None else None
     newest = peak_session
     skipped = 0
+    unpriced: dict[str, None] = {}
     tripped_on: date | None = None
     drawdown_at_trip: float | None = None
     for day in sorted(d for d in days if d > after):
+        missing = _unpriced_on(day, held, market)
+        if missing:
+            unpriced.update(dict.fromkeys(missing))
+            skipped += 1
+            continue
         value = _value_on(day, held, starting_capital, market, costs, sessions)
         if value is None:
             skipped += 1
@@ -588,7 +618,15 @@ def _watch(
         if tripped_on is None and value <= _cents(peak * (1 - threshold)):
             tripped_on = day
             drawdown_at_trip = round((peak - value) / peak, DISTANCE_DECIMALS)
-    return _Watch(peak, peak_session, skipped, tripped_on, drawdown_at_trip, newest)
+    return _Watch(
+        peak,
+        peak_session,
+        skipped,
+        tripped_on,
+        drawdown_at_trip,
+        newest,
+        list(unpriced),
+    )
 
 
 def calculate_portfolio(
@@ -688,6 +726,7 @@ def calculate_portfolio(
         closed=closed,
         stale=list(dict.fromkeys(h.ticker for h in holdings if not h.is_current)),
         skipped_days=watch.skipped,
+        unpriced=watch.unpriced,
         kill_switch=KillSwitch(
             tripped=watch.tripped_on is not None,
             tripped_on=watch.tripped_on,

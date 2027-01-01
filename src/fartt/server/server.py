@@ -1542,6 +1542,11 @@ class _CachedReader:
     def splits(self, ticker: str) -> list[Split]:
         return self._events(ticker)[1]
 
+    def forget(self, ticker: str) -> None:
+        """Read `ticker` again next time: it was fetched after it was read."""
+        self.read.pop(ticker, None)
+        self.events.pop(ticker, None)
+
     def _events(self, ticker: str) -> tuple[list[Dividend], list[Split]]:
         if ticker not in self.events:
             try:
@@ -1725,13 +1730,30 @@ def _portfolio(
     """
     Settle the plans, then value the portfolio on the journal and the
     cached data: the settlement, the portfolio, and whether any call has a
-    plan. A journal it can't read is a ToolError.
+    plan. A journal it can't read is a ToolError. A filled stock or rate
+    without any cached candles that the kill switch needs is fetched first:
+    the stock cache is safe to delete.
 
     """
     settlement = _settle(tool, cache, journal, risk_config)
+    reader, not_updated = settlement.reader, settlement.not_updated
     portfolio, any_plans = portfolio_on_cache(
-        tool, cache, journal, risk_config, settlement.reader, settlement.not_updated
+        tool, cache, journal, risk_config, reader, not_updated
     )
+    # Settling updates running plans only, and has tried those in not_updated.
+    missing = [t for t in portfolio.unpriced if t not in not_updated]
+    if missing:
+        unreachable, unlisted = _update_all(tool, cache, missing)
+        for ticker in missing:
+            reader.forget(ticker)
+        portfolio, any_plans = portfolio_on_cache(
+            tool,
+            cache,
+            journal,
+            risk_config,
+            reader,
+            not_updated | unreachable | set(unlisted),
+        )
     return settlement, portfolio, any_plans
 
 

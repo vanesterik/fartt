@@ -1,3 +1,4 @@
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,7 @@ from mcp import Client
 from fartt.data import Candle, History, Split
 from fartt.server import build_server
 from fartt.server import server as server_module
-from fartt.stock_cache import StockCache
+from fartt.stock_cache import StockCache, UpdateResult
 from fartt.trade_plan import leg_costs
 from tests.fakes import (
     MARKET_CONFIG,
@@ -386,3 +387,86 @@ async def test_a_split_position_is_shown_in_todays_prices(tmp_path: Path) -> Non
     assert (held["entry"], held["stop"], held["target"]) == (10.0, 9.5, 11.5)
     assert held["to_stop"] == round((10.2 - 9.5) / 10.2, 4)
     assert held["to_target"] == round((11.5 - 10.2) / 10.2, 4)
+
+
+# Call 1 buys 50 at 102, its stock closes at 60 (a trip), recovers, and it's
+# sold two sessions later at 102: only the cached close shows the trip.
+DIP = DAYS[-26]
+DIPPED = {DIP: (61.0, 62.0, 59.0, 60.0)}
+
+
+def dip(cache: StockCache) -> None:
+    seed(cache, planned_call(DAYS[-30]))
+    journal = journal_of(cache)
+    journal.append_fill(
+        fill_line(1, session=DAYS[-27], price=102.0, shares=50, value=5100.0)
+    )
+    journal.append_exit(
+        exit_line(
+            1, session=DAYS[-24], reason="horizon", price=102.0, value=5100.0, pnl=-7.2
+        )
+    )
+
+
+def delete_stocks(cache: StockCache) -> None:
+    shutil.rmtree(cache.directory("ASML.AS").parent)
+
+
+@pytest.mark.anyio
+async def test_deleting_the_stock_cache_leaves_the_switch_tripped(
+    tmp_path: Path,
+) -> None:
+    # @AC1
+    cache = cache_for(fake(DIPPED), tmp_path)
+    dip(cache)
+    cache.update("ASML.AS")
+    before = (await get_portfolio(cache))["kill_switch"]
+    delete_stocks(cache)
+
+    content = await get_portfolio(cache)
+
+    assert (before["tripped"], before["tripped_on"]) == (True, DIP.isoformat())
+    assert content["open"] == []  # The position that caused it has closed
+    assert content["kill_switch"] == before
+
+
+@pytest.mark.anyio
+async def test_only_a_closed_stock_without_cached_prices_is_fetched(
+    tmp_path: Path,
+) -> None:
+    # @AC1
+    provider = fake(DIPPED)
+    cache = cache_for(provider, tmp_path)
+    dip(cache)
+    await get_portfolio(cache)
+    fetched = list(provider.history_calls)
+    provider.now = datetime(2026, 10, 30, 21, 0, tzinfo=UTC)
+
+    await get_portfolio(cache)
+
+    assert fetched == [("ASML.AS", None)]
+    assert provider.history_calls == fetched  # Cached, if a session behind
+
+
+@pytest.mark.anyio
+async def test_a_ticker_settling_couldnt_update_is_asked_for_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = fake(FILLED)
+    cache = cache_for(provider, tmp_path)
+    seed(cache, planned_call(B))
+    await get_portfolio(cache)
+    delete_stocks(cache)
+    provider.reachable = False
+    asked: list[str] = []
+    update = cache.update
+
+    def counted(ticker: str) -> UpdateResult:
+        asked.append(ticker)
+        return update(ticker)
+
+    monkeypatch.setattr(cache, "update", counted)
+
+    await get_portfolio(cache)
+
+    assert asked == ["ASML.AS"]
