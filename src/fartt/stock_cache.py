@@ -18,10 +18,13 @@ from fartt.data import (
     Fundamentals,
     History,
     Listing,
+    ProviderUnavailable,
     Split,
     calendar_for,
     newest_closed_session,
     normalise_ticker,
+    publishing_since,
+    sessions_in_range,
 )
 
 CANDLE_COLUMNS = ["Date", "Open", "High", "Low", "Close", "Volume"]
@@ -109,8 +112,11 @@ class StockCache:
         """
         Bring the ticker's cache up to date with the provider. A ticker the
         cache hasn't seen is fetched in full. Provider errors propagate, and
-        leave the cached files as they were. A fill without cached candles
-        that gets none raises `NoHistory` and writes nothing.
+        leave the cached files as they were. Later updates ask from
+        `PUBLISH_SESSIONS` sessions before the last cached one and add every
+        session the cache misses; while one of those is missing the provider
+        is asked even when the newest session is cached. A fill without cached
+        candles that gets none raises `NoHistory` and writes nothing.
 
         """
         ticker = normalise_ticker(ticker)
@@ -124,8 +130,8 @@ class StockCache:
         with self._lock(ticker, fcntl.LOCK_EX) as directory:
             candles_path = directory / "candles.csv"
             _heal_tail(candles_path)
-            last = _last_candle(candles_path)
-            if last is None:
+            cached = _read_candles(candles_path)
+            if not cached:
                 listing, history = fetched or self._fetch_all(ticker)
                 self._write_all(ticker, listing, history)
                 return UpdateResult(len(history.candles), None, True)
@@ -134,20 +140,32 @@ class StockCache:
                 or not (directory / "listing.json").exists()
             ):
                 return self._rebuild(ticker, reason="cache files incomplete")
-            if last.date >= self.newest_closed_session(ticker):
+            last = cached[-1]
+            exchange = calendar_for(ticker)
+            since = publishing_since(exchange, last.date)
+            if last.date >= self.newest_closed_session(ticker) and not _gap(
+                exchange, cached, since
+            ):
                 return UpdateResult(0, None, False)
 
-            history = self.provider.history(ticker, last.date)
+            history = self.provider.history(ticker, since)
             reason = _rebuild_reason(last, history)
             if reason is not None:
                 return self._rebuild(ticker, reason)
+            if not history.candles:
+                # The window holds the last cached candle, so an answer
+                # without any is no answer.
+                raise ProviderUnavailable(f"No candles for {ticker} since {since}")
 
             # Events first, candles last: the last candle marks how far
             # the cache is committed, so an interrupted update is redone.
             events_path = directory / "events.csv"
             _replace(events_path, EVENT_COLUMNS, _merged_events(events_path, history))
-            new = [c for c in history.candles if c.date > last.date]
-            _append(candles_path, map(_candle_row, new))
+            known = {c.date for c in cached}
+            new = [c for c in history.candles if c.date not in known]
+            if new:
+                merged = sorted([*cached, *new], key=lambda c: c.date)
+                _replace(candles_path, CANDLE_COLUMNS, map(_candle_row, merged))
             return UpdateResult(len(new), None, True)
 
     def latest(self, ticker: str, count: int) -> list[Candle]:
@@ -339,17 +357,18 @@ def _heal_tail(path: Path) -> None:
             file.truncate(content.rfind(b"\n") + 1)
 
 
-def _last_candle(path: Path) -> Candle | None:
+def _read_candles(path: Path) -> list[Candle]:
     if not path.exists():
-        return None
+        return []
     with path.open(newline="", encoding="utf-8") as file:
-        rows = deque(csv.DictReader(file), maxlen=1)
-    return _candle(rows[0]) if rows else None
+        return [_candle(row) for row in csv.DictReader(file)]
 
 
-def _append(path: Path, rows: Iterable[list[str]]) -> None:
-    with path.open("a", newline="", encoding="utf-8") as file:
-        csv.writer(file, lineterminator="\n").writerows(rows)
+def _gap(exchange: str, cached: list[Candle], since: date) -> bool:
+    """Whether a session from `since` to the last of `cached` is missing."""
+    start = max(since, cached[0].date)
+    sessions = sessions_in_range(exchange, start, cached[-1].date)
+    return not {c.date for c in cached}.issuperset(sessions)
 
 
 def _candle(row: dict[str, str]) -> Candle:

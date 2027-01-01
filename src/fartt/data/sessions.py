@@ -97,6 +97,11 @@ def _without_pandas_deprecations() -> Generator[None]:
         yield
 
 
+# A session the provider hasn't published once this many newer ones have
+# closed is still waited for; once more have, it never will be.
+PUBLISH_SESSIONS = 10
+
+
 @cache
 def exchange_calendar(exchange: str) -> xcals.ExchangeCalendar:
     """The exchange_calendars calendar for an exchange code, built once."""
@@ -190,6 +195,17 @@ def session_before(exchange: str, day: date, count: int) -> date:
 
     """
     return exchange_calendar(exchange).session_offset(day, -count).date()
+
+
+def publishing_since(exchange: str, last: date) -> date:
+    """
+    The first session of `exchange` the provider may still publish when it was
+    asked for the sessions up to `last`: `PUBLISH_SESSIONS` before it.
+
+    """
+    return session_before(
+        exchange, session_on_or_before(exchange, last), PUBLISH_SESSIONS
+    )
 
 
 def session_close(exchange: str, day: date) -> datetime:
