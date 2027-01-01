@@ -1,8 +1,9 @@
 import os
 import sys
 import textwrap
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from collections.abc import Set as AbstractSet
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Literal, NamedTuple
@@ -1354,6 +1355,17 @@ def _journal_unreadable(tool: str, path: Path, error: Exception) -> ToolError:
         f"The journal at {path} can't be read: {error}. The operator must fix "
         "the file; the server never rewrites it."
     )
+
+
+@contextmanager
+def _buying(tool: str, journal: Journal) -> Generator[None]:
+    """`Journal.buying`; a lock that can't be taken is a ToolError."""
+    with ExitStack() as held:
+        try:
+            held.enter_context(journal.buying())
+        except OSError as error:
+            raise _journal_unreadable(tool, journal.path, error) from error
+        yield
 
 
 def _score_note(
@@ -4158,68 +4170,76 @@ def build_server(
                 "signal once, with the stance it took."
             )
 
-        # A plan is sized on the portfolio, settled first.
-        portfolio = None
-        if plan is not None:
-            _, portfolio, _ = _portfolio("record_decision", cache, journal, risk_config)
-            _refuse_unknown_switch(portfolio)
-        # A plan needs the whole history (for its ATR); one read serves the
-        # call's close and the plan, so both are the same session.
-        count = 1 if plan is None else sys.maxsize
-        stock = _current_close("record_decision", cache, ticker, count)
-        benchmark = _current_close("record_decision", cache, BENCHMARK)
-        candle = stock.candles[-1]
-        trade_plan = None
-        if plan is not None and portfolio is not None:
-            trade_plan = _plan_on(
-                "record_decision", cache, stock, plan, risk_config, portfolio
+        # A buy's limits must still hold when its call is written, so no other
+        # buy comes in between. A pass uses no cash or slot, so it never waits.
+        buying = nullcontext() if plan is None else _buying("record_decision", journal)
+        with buying:
+            # A plan is sized on the portfolio, settled first.
+            portfolio = None
+            if plan is not None:
+                _, portfolio, _ = _portfolio(
+                    "record_decision", cache, journal, risk_config
+                )
+                _refuse_unknown_switch(portfolio)
+            # A plan needs the whole history (for its ATR); one read serves the
+            # call's close and the plan, so both are the same session.
+            count = 1 if plan is None else sys.maxsize
+            stock = _current_close("record_decision", cache, ticker, count)
+            benchmark = _current_close("record_decision", cache, BENCHMARK)
+            candle = stock.candles[-1]
+            trade_plan = None
+            if plan is not None and portfolio is not None:
+                trade_plan = _plan_on(
+                    "record_decision", cache, stock, plan, risk_config, portfolio
+                )
+            try:
+                horizon_ends = session_after(
+                    stock.listing.exchange, candle.date, horizon
+                )
+            except ValueError as error:
+                # A cached candle on a day that isn't a session, or a calendar
+                # that ends too soon: neither happens with sound data.
+                logger.error(f"record_decision {stock.listing.ticker}: {error}")
+                raise ToolError(
+                    f"The horizon's end can't be placed on {stock.listing.exchange}'s "
+                    f"calendar: {error}. Nothing was recorded. The operator must "
+                    f"check {stock.listing.ticker}'s cached candles."
+                ) from error
+            # After every check above, so a refused call doesn't update an index.
+            regime = _regime_stamp(
+                "record_decision", cache, market_config.regime, stock.listing.exchange
             )
-        try:
-            horizon_ends = session_after(stock.listing.exchange, candle.date, horizon)
-        except ValueError as error:
-            # A cached candle on a day that isn't a session, or a calendar
-            # that ends too soon: neither happens with sound data.
-            logger.error(f"record_decision {stock.listing.ticker}: {error}")
-            raise ToolError(
-                f"The horizon's end can't be placed on {stock.listing.exchange}'s "
-                f"calendar: {error}. Nothing was recorded. The operator must "
-                f"check {stock.listing.ticker}'s cached candles."
-            ) from error
-        # After every check above, so a refused call doesn't update an index.
-        regime = _regime_stamp(
-            "record_decision", cache, market_config.regime, stock.listing.exchange
-        )
-        draft = DecisionDraft(
-            recorded_at=cache.clock().replace(microsecond=0),
-            ticker=stock.listing.ticker,
-            currency=stock.listing.currency,
-            exchange=stock.listing.exchange,
-            direction=direction,
-            horizon=horizon,
-            reasoning=reasoning,
-            signals=signals,
-            source=source,
-            decision_session=candle.date,
-            close=round(candle.close, DECIMALS),
-            horizon_ends=horizon_ends,
-            benchmark=BenchmarkClose(
-                ticker=benchmark.listing.ticker,
-                currency=benchmark.listing.currency,
-                session=benchmark.candles[-1].date,
-                close=round(benchmark.candles[-1].close, DECIMALS),
-            ),
-            plan=trade_plan,
-            regime=regime,
-        )
-        try:
-            recorded = journal.append(draft)
-        except CACHE_ERRORS as error:
-            logger.error(f"record_decision {draft.ticker}: {error}")
-            raise ToolError(
-                f"The journal at {journal.path} can't be read or written: "
-                f"{error}. Nothing was recorded. The operator must fix the "
-                "file; the server never rewrites it."
-            ) from error
+            draft = DecisionDraft(
+                recorded_at=cache.clock().replace(microsecond=0),
+                ticker=stock.listing.ticker,
+                currency=stock.listing.currency,
+                exchange=stock.listing.exchange,
+                direction=direction,
+                horizon=horizon,
+                reasoning=reasoning,
+                signals=signals,
+                source=source,
+                decision_session=candle.date,
+                close=round(candle.close, DECIMALS),
+                horizon_ends=horizon_ends,
+                benchmark=BenchmarkClose(
+                    ticker=benchmark.listing.ticker,
+                    currency=benchmark.listing.currency,
+                    session=benchmark.candles[-1].date,
+                    close=round(benchmark.candles[-1].close, DECIMALS),
+                ),
+                plan=trade_plan,
+                regime=regime,
+            )
+            try:
+                recorded = journal.append(draft)
+            except CACHE_ERRORS as error:
+                logger.error(f"record_decision {draft.ticker}: {error}")
+                raise ToolError(
+                    f"The journal at {journal.path} can't be read or written: "
+                    f"{error}. Nothing was recorded. The operator must fix the "
+                    "file; the server never rewrites it."
+                ) from error
         logger.info(
             f"record_decision {recorded.ticker}: #{recorded.id} {recorded.direction}, "
             f"{recorded.horizon} sessions, {regime.market} {regime.state}"
