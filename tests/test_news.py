@@ -1,5 +1,6 @@
 """The headlines of a stock, as pure functions."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,8 +23,12 @@ def article(title: str, age: timedelta, summary: str | None = None) -> Article:
     return Article(title, summary, "Reuters", NOW - age, "https://example.com/a")
 
 
-def news(*articles: Article, back: int = 30) -> StockNews:
-    return calculate_news(CompanyNews(ING[0], list(articles)), ING[1], NOW, days=back)
+def news(
+    *articles: Article, releases: Sequence[Article] | None = (), back: int = 30
+) -> StockNews:
+    data = CompanyNews(ING[0], list(articles))
+    found = None if releases is None else CompanyNews(ING[0], list(releases))
+    return calculate_news(data, found, ING[1], NOW, days=back)
 
 
 def days(count: float) -> timedelta:
@@ -119,9 +124,10 @@ def test_the_groups_are_newest_first() -> None:  # @AC1 @AC2
         "start": "2026-09-29T21:00:00Z",
         "end": "2026-10-29T21:00:00Z",
         "covers_from": "2026-09-29T21:00:00Z",
+        "releases_cover_from": "2026-09-29T21:00:00Z",
         "new_since": "2026-10-28T16:30:00Z",
     }
-    assert result.left_out.model_dump() == {"about_company": 0, "other": 0}
+    assert (result.left_out.about_company, result.left_out.other) == (0, 0)
     assert result.note is None
 
 
@@ -135,7 +141,7 @@ def test_what_isnt_listed_is_counted() -> None:  # @AC3
         f"ING item {n}" for n in range(1, 16)
     ]
     assert [i.title for i in result.other] == [f"Item {n}" for n in range(1, 6)]
-    assert result.left_out.model_dump() == {"about_company": 3, "other": 2}
+    assert (result.left_out.about_company, result.left_out.other) == (3, 2)
 
 
 def test_the_same_headline_is_shown_once_the_newest() -> None:  # @AC3
@@ -257,7 +263,7 @@ def test_days_sets_how_far_back_it_looks() -> None:  # @AC1
     assert [i.title for i in result.about_company] == ["ING now", "ING at the start"]
     assert result.window.start == NOW - days(7)
     assert result.window.covers_from == NOW - days(7)
-    assert result.left_out.model_dump() == {"about_company": 0, "other": 2}
+    assert (result.left_out.about_company, result.left_out.other) == (0, 2)
     assert result.note is None
 
 
@@ -303,7 +309,7 @@ def test_news_is_new_since_the_close_before_the_newest(
     moment = datetime(year, month, day, hour, minute, tzinfo=UTC)
     year, month, day, hour, minute = since
 
-    result = calculate_news(CompanyNews("ING Groep N.V.", []), ticker, moment)
+    result = calculate_news(CompanyNews("ING Groep N.V.", []), None, ticker, moment)
 
     assert result.window.new_since == datetime(
         year, month, day, hour, minute, tzinfo=UTC
@@ -367,3 +373,180 @@ def test_a_market_research_advert_isnt_about_the_company(words: str) -> None:  #
     advert = article(f"Payments {words}: ING", days(1), "ING leads the market")
 
     assert not is_about_company(advert, *ING)
+
+
+OLD = article("Another company's old release", days(31))
+
+
+def test_the_releases_are_a_list_of_their_own() -> None:  # @AC1 @AC4
+    result = news(
+        article("ING rises", days(2)),
+        article("ING before", days(31)),
+        releases=[
+            *(article(f"ING release {n}", days(n)) for n in (3, 7, 1, 5, 2, 6, 4)),
+            article("Sanoma signs", days(1)),
+            article("Payments Market Size: ING", days(1)),
+            OLD,
+        ],
+    )
+
+    assert result.press_releases is not None
+    assert [i.title for i in result.press_releases] == [
+        f"ING release {n}" for n in range(1, 6)
+    ]
+    assert [i.is_new for i in result.press_releases] == [True] + [False] * 4
+    assert [i.title for i in result.about_company] == ["ING rises"]
+    assert result.left_out.press_releases == 2
+    assert result.left_out.unrelated_releases == 2
+    assert result.warning is None
+    assert result.note is None
+
+
+def test_releases_keep_to_the_window_and_one_per_headline() -> None:  # @AC5
+    buyback = "Progress on share buyback programme"
+    second = timedelta(seconds=1)
+
+    result = news(
+        releases=[
+            article("ING tomorrow", -second),
+            article(buyback, timedelta(hours=1), "Another company bought shares"),
+            article(buyback, days(1), "ING bought shares"),
+            article(buyback, days(6), "ING bought shares"),
+            article("ING at the start", days(7)),
+            article("ING before it", days(7) + second),
+        ],
+        back=7,
+    )
+
+    assert result.press_releases is not None
+    assert [(i.title, i.published) for i in result.press_releases] == [
+        (buyback, NOW - days(1)),
+        ("ING at the start", NOW - days(7)),
+    ]
+    assert result.left_out.press_releases == 0
+    assert result.left_out.unrelated_releases == 1
+
+
+def test_a_headline_in_both_lists_is_shown_as_a_release() -> None:  # @AC1 @AC5
+    result = news(
+        article("ING buys a unit", days(1)),
+        article("ING item", days(1)),
+        article("ING release 6", days(6)),
+        article("Sanoma signs", days(2)),
+        releases=[
+            article("ING buys a unit", days(1)),
+            *(article(f"ING release {n}", days(n)) for n in range(2, 7)),
+            article("Sanoma signs", days(2)),
+        ],
+    )
+
+    assert result.press_releases is not None
+    assert result.press_releases[0].title == "ING buys a unit"
+    # One that isn't listed as a release stays a headline.
+    assert [i.title for i in result.about_company] == ["ING item", "ING release 6"]
+    assert [i.title for i in result.other] == ["Sanoma signs"]
+
+
+def test_releases_that_couldnt_be_read() -> None:  # @AC6
+    result = news(
+        article("ING rises", days(1)), article("Old", days(31)), releases=None
+    )
+
+    assert [i.title for i in result.about_company] == ["ING rises"]
+    assert result.press_releases is None
+    assert result.window.releases_cover_from is None
+    assert result.left_out.press_releases is None
+    assert result.left_out.unrelated_releases is None
+    assert result.warning == (
+        "The press releases couldn't be read, so what the company itself announced "
+        "may be missing. The headlines are complete without them."
+    )
+    assert result.note is None
+
+
+def test_no_releases_about_the_company() -> None:  # @AC6
+    result = news(
+        article("ING rises", days(1)),
+        article("Old", days(31)),
+        releases=[article("Sanoma signs", days(1)), OLD],
+    )
+
+    assert result.press_releases == []
+    assert result.warning is None
+    assert result.note is None
+
+
+@pytest.mark.parametrize(
+    ("releases", "note"),
+    [
+        (
+            [article("ING buys a unit", days(1)), OLD],
+            (
+                "There are no headlines for this stock in the last 30 days besides the "
+                "press releases in press_releases."
+            ),
+        ),
+        (
+            [article("Sanoma signs", days(1)), OLD],
+            (
+                "Yahoo has no news for this stock in the last 30 days. That doesn't "
+                "mean nothing happened."
+            ),
+        ),
+        (
+            None,
+            (
+                "Yahoo has no headlines for this stock in the last 30 days. That "
+                "doesn't mean nothing happened."
+            ),
+        ),
+    ],
+)
+def test_the_note_without_headlines(
+    releases: list[Article] | None, note: str
+) -> None:  # @AC6 @AC7
+    assert news(releases=releases).note == note
+
+
+def test_the_note_points_to_the_releases_when_no_headline_names_it() -> None:
+    # @AC7
+    result = news(
+        article("Banks rise", days(3)),
+        article("Old", days(31)),
+        releases=[article("ING buys a unit", days(1)), OLD],
+    )
+
+    assert result.note == (
+        "No headline names the company, so the items may not be about it. The "
+        "releases in press_releases are."
+    )
+
+
+def test_a_release_list_that_doesnt_reach_back_says_so() -> None:  # @AC5
+    result = news(
+        article("ING rises", days(1)),
+        article("Old", days(31)),
+        releases=[article("Sanoma signs", days(2))],
+    )
+
+    assert result.window.covers_from == NOW - days(30)
+    assert result.window.releases_cover_from == NOW - days(2)
+    assert result.note == (
+        "Yahoo's list of press releases goes back only to 2026-10-27 21:00 UTC, so "
+        "earlier ones may be missing."
+    )
+
+
+def test_the_longest_releases_are_dropped_and_counted() -> None:  # @AC4
+    result = news(
+        *(article(f"ING item {n}", days(n)) for n in range(1, 16)),
+        releases=[
+            article(f"ING {n} " + "é" * 180, days(n), "word " * 60) for n in range(1, 6)
+        ],
+    )
+
+    assert result.press_releases is not None
+    assert 0 < len(result.press_releases) < 5
+    assert result.left_out.press_releases == 5 - len(result.press_releases)
+    # They take nothing from the headlines.
+    assert len(result.about_company) == 15
