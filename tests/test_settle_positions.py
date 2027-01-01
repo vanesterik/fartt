@@ -368,6 +368,39 @@ async def test_an_order_expired_across_a_split_frees_its_cash_and_slot(
 
 
 @pytest.mark.anyio
+async def test_running_plans_are_shown_in_todays_prices_after_a_split(
+    tmp_path: Path,
+) -> None:
+    # @AC6
+    recent = DAYS[-3]
+    provider = fake({after(B, 2): (101.0, 102.0, 99.5, 101.0)})
+    split(provider, DAYS[-1], 10.0)
+    cache = cache_for(provider, tmp_path)
+    _, waiting_call = seed(cache, planned_call(B), planned_call(recent))
+    plan = waiting_call.plan
+    assert plan is not None
+
+    content = (await settle_positions(cache)).structured_content
+    portfolio = (await call(cache, {}, "get_portfolio")).structured_content
+
+    (open_,) = content["open"]
+    assert (open_["id"], open_["stop"], open_["target"]) == (1, 9.5, 11.5)
+    (waiting,) = content["waiting"]
+    assert (waiting["id"], waiting["entry"]) == (2, 10.0)
+    assert content["not_settled"] == portfolio["settled"]["not_settled"] == []
+    (held,) = portfolio["open"]
+    assert (held["entry"], held["stop"], held["target"]) == (10.0, 9.5, 11.5)
+    (listed,) = portfolio["waiting"]
+    assert (listed["entry"], listed["stop"], listed["target"], listed["shares"]) == (
+        10.0,
+        9.5,
+        11.5,
+        plan.shares * 10,
+    )
+    assert listed["reserved"] == round(plan.position_value + plan.costs.buy.total, 2)
+
+
+@pytest.mark.anyio
 async def test_without_plans_the_lists_are_empty_with_a_note(tmp_path: Path) -> None:
     # @AC13
     cache = cache_for(fake(), tmp_path)

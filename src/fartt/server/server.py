@@ -153,6 +153,7 @@ from fartt.positions import (
     Blocked,
     Position,
     order_window,
+    plan_levels,
     position_state,
     settle_plan,
 )
@@ -965,8 +966,8 @@ class OpenPosition(BaseModel):
     id: int = Field(description="The call's id.")
     ticker: str = Field(description="The stock.")
     since: date = Field(description="The session it filled on.")
-    stop: float = Field(description="The plan's stop.")
-    target: float = Field(description="The plan's target.")
+    stop: float = Field(description="The plan's stop, split-adjusted.")
+    target: float = Field(description="The plan's target, split-adjusted.")
     horizon_ends: date = Field(
         description="The session it closes on at the latest, at its close."
     )
@@ -977,7 +978,7 @@ class WaitingOrder(BaseModel):
 
     id: int = Field(description="The call's id.")
     ticker: str = Field(description="The stock.")
-    entry: float = Field(description="The limit price.")
+    entry: float = Field(description="The limit price, split-adjusted.")
     until: date = Field(description="The window's last session.")
 
 
@@ -1701,22 +1702,24 @@ def _settle(
                 NotSettled(id=decision.id, ticker=decision.ticker, reason=reason)
             )
         elif fill is not None:
+            levels = plan_levels(plan, reader.splits(decision.ticker))
             still_open.append(
                 OpenPosition(
                     id=decision.id,
                     ticker=decision.ticker,
                     since=fill.session,
-                    stop=plan.stop,
-                    target=plan.target,
+                    stop=levels.stop,
+                    target=levels.target,
                     horizon_ends=decision.horizon_ends,
                 )
             )
         else:
+            levels = plan_levels(plan, reader.splits(decision.ticker))
             waiting.append(
                 WaitingOrder(
                     id=decision.id,
                     ticker=decision.ticker,
-                    entry=plan.entry,
+                    entry=levels.entry,
                     until=order_window(decision, plan)[1],
                 )
             )
@@ -1821,11 +1824,14 @@ def portfolio_on_cache(
         )
         if ticker is not None
     )
+    # A waiting plan needs its stock's splits only, to show it in today's prices.
+    ran = {*positions.fills, *positions.expiries, *positions.exits}
+    waiting = (d.ticker for d in decisions if d.plan is not None and d.id not in ran)
     reader = reader or _CachedReader(tool, cache)
     market = Market(
         {ticker: reader.candles(ticker) for ticker in tickers},
         {ticker: reader.dividends(ticker) for ticker in tickers},
-        {ticker: reader.splits(ticker) for ticker in tickers},
+        {ticker: reader.splits(ticker) for ticker in (*tickers, *waiting)},
     )
     portfolio = calculate_portfolio(
         decisions,

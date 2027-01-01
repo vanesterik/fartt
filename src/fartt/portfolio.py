@@ -46,7 +46,7 @@ from fartt.data import (
 )
 from fartt.fundamentals import split_factor
 from fartt.journal import Decision, Exit, ExitReason, Fill, Positions, Reset
-from fartt.positions import order_window
+from fartt.positions import order_window, plan_levels
 from fartt.risk_config import Costs, Limits
 from fartt.scoring import PRICE_DECIMALS, RATE_DECIMALS, Unscorable, rate_on
 from fartt.technical import calculate_indicators
@@ -165,10 +165,12 @@ class WaitingPlan(BaseModel):
 
     id: int = Field(description="The call's id.")
     ticker: str = Field(description="The stock.")
-    entry: float = Field(description="The limit price.")
-    stop: float = Field(description="The plan's stop.")
-    target: float = Field(description="The plan's target.")
-    shares: int = Field(description="The plan's shares.")
+    entry: float = Field(description="The limit price, split-adjusted.")
+    stop: float = Field(description="The plan's stop, split-adjusted.")
+    target: float = Field(description="The plan's target, split-adjusted.")
+    shares: float = Field(
+        description="The plan's shares, after any split since; can hold a fraction."
+    )
     reserved: float = Field(
         description="Cash set aside: the plan's position value plus buy costs, in EUR."
     )
@@ -675,14 +677,15 @@ def calculate_portfolio(
         if fill is not None:
             held.append(_hold(decision, plan, fill, market, costs, now, not_updated))
             continue
+        levels = plan_levels(plan, market.splits.get(decision.ticker, []))
         waiting.append(
             WaitingPlan(
                 id=decision.id,
                 ticker=decision.ticker,
-                entry=plan.entry,
-                stop=plan.stop,
-                target=plan.target,
-                shares=plan.shares,
+                entry=levels.entry,
+                stop=levels.stop,
+                target=levels.target,
+                shares=round(levels.shares, SHARE_DECIMALS),
                 reserved=_cents(plan.position_value + plan.costs.buy.total),
                 valid_until=order_window(decision, plan)[1],
             )
