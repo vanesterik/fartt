@@ -141,7 +141,7 @@ class YahooTicker(Protocol):
 
     def history(self, **kwargs: Any) -> pd.DataFrame: ...
 
-    def get_news(self, count: int) -> list[dict[str, Any]]: ...
+    def get_news(self, count: int, tab: str) -> list[dict[str, Any]]: ...
 
     @property
     def income_stmt(self) -> pd.DataFrame: ...
@@ -386,6 +386,12 @@ class YFinanceProvider:
         )
 
     def news(self, ticker: str) -> CompanyNews:
+        return self._articles(ticker, "news", "news list")
+
+    def press_releases(self, ticker: str) -> CompanyNews:
+        return self._articles(ticker, "press releases", "press release list")
+
+    def _articles(self, ticker: str, tab: str, what: str) -> CompanyNews:
         ticker = normalise_ticker(ticker)
         calendar_for(ticker)
         # The summary first: an unknown ticker gives an empty list, as a stock
@@ -394,13 +400,13 @@ class YFinanceProvider:
             source = self._ticker_factory(ticker)
             info = source.info
         _check_listed(ticker, info)
-        unread = f"Yahoo's news list couldn't be read for '{ticker}'"
+        unread = f"Yahoo's {what} couldn't be read for '{ticker}'"
         self._session.forget()
         try:
             with _translate_errors(ticker):
-                items = source.get_news(count=_NEWS_ITEMS)
+                items = source.get_news(count=_NEWS_ITEMS, tab=tab)
         except UnknownTicker as error:
-            # The summary lists the ticker, so the 404 is the news list's own.
+            # The summary lists the ticker, so the 404 is the list's own.
             raise ProviderUnavailable(unread) from error
         if not items and not self._session.answered_no_news():
             raise ProviderUnavailable(unread)

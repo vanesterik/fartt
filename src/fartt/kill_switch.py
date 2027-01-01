@@ -74,6 +74,9 @@ class _Offline:
     def news(self, ticker: str) -> CompanyNews:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 
+    def press_releases(self, ticker: str) -> CompanyNews:
+        raise ProviderUnavailable("The kill switch reset uses cached data only")
+
     def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
         raise ProviderUnavailable("The kill switch reset uses cached data only")
 

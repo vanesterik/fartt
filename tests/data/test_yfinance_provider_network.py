@@ -86,6 +86,15 @@ def test_news_reads_the_fields_yahoo_uses() -> None:
 
 
 @pytest.mark.network
+def test_press_releases_read_the_fields_yahoo_uses() -> None:
+    releases = YFinanceProvider().press_releases("KPN.AS")
+
+    assert "KPN" in releases.name
+    assert releases.articles
+    assert all(article.link.startswith("https://") for article in releases.articles)
+
+
+@pytest.mark.network
 @pytest.mark.parametrize("market", ["us", "europe"])
 def test_screen_reads_the_fields_yahoo_uses(market: MarketName) -> None:
     filters = ScreenFilters({"EUR": 2e9, "NOK": 20e9, "USD": 2.5e9}, True, 4, None)

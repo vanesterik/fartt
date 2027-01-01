@@ -96,6 +96,15 @@ class DataProvider(Protocol):
         """
         ...
 
+    def press_releases(self, ticker: str) -> CompanyNews:
+        """
+        Return the company's name and every press release the provider lists for
+        it, of any date, many of them other companies'. Raises what `news`
+        raises.
+
+        """
+        ...
+
     def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
         """
         Return the stocks of the market that pass every filter but debt, each
