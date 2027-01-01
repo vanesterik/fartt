@@ -4207,8 +4207,8 @@ def build_server(
         description=(
             "Settle and read the paper portfolio, score the calls and plans "
             "that are due, and report positions against their plans, the new "
-            "scores, the stage 1 gate, whether a market's regime changed and the "
-            "macro events ahead."
+            "scores, the stage 1 gate, whether a market's regime changed, the "
+            "macro events ahead and the news on the stocks in the portfolio."
         ),
     )
     def daily_checkin() -> str:
