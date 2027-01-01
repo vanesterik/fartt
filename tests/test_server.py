@@ -187,6 +187,28 @@ async def test_a_rebuild_is_reported(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_a_session_published_late_is_returned_in_its_place(
+    tmp_path: Path,
+) -> None:
+    # @AC1 @AC2
+    days = sessions("XAMS", 15)
+    late = days[-4]
+    fake = provider([day for day in days if day != late])
+    cache = cache_for(fake, tmp_path)
+    first = (await call(cache, {"ticker": "ASML.AS"})).structured_content
+    assert (first["gaps"], first["is_current"]) == ([late.isoformat()], True)
+
+    fake.histories["ASML.AS"] = History([stock_candle(day) for day in days], [], [])
+    fake.histories["ASML.AS"].candles[-1] = stock_candle(days[-1], 113.0)
+    content = (await call(cache, {"ticker": "ASML.AS"})).structured_content
+
+    assert [row[0] for row in content["rows"]] == [day.isoformat() for day in days]
+    assert (content["gaps"], content["new_candles"]) == ([], 1)
+    assert content["rebuilt"] is None
+    assert content["warning"] is None
+
+
+@pytest.mark.anyio
 async def test_gaps_are_reported_in_a_warning(tmp_path: Path) -> None:
     days = [d for d in sessions("XAMS", 4) if d != date(2026, 10, 27)]
     cache = cache_for(provider(days), tmp_path)

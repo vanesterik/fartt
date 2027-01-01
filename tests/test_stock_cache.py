@@ -1,6 +1,7 @@
 import json
+import os
 import threading
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from fartt.data import (
     Split,
     UnknownTicker,
     UnsupportedExchange,
+    sessions_in_range,
 )
 from fartt.stock_cache import (
     STATEMENTS_VERSION,
@@ -232,7 +234,7 @@ def test_next_day_appends_only_the_new_session(
     filled(cache, provider)
 
     assert cache.update("AAPL") == UpdateResult(1, None, True)
-    assert provider.history_calls[-1] == ("AAPL", date(2026, 10, 28))
+    assert provider.history_calls[-1] == ("AAPL", date(2026, 10, 14))
     assert [c.date for c in cache.latest("AAPL", 10)] == DAYS
 
 
@@ -348,13 +350,16 @@ def test_a_failed_rebuild_leaves_the_old_files(
     assert cache.latest("AAPL", 10) == before
 
 
-def test_an_empty_refetch_appends_nothing(
+def test_an_empty_refetch_counts_as_no_answer(
     cache: StockCache, provider: FakeProvider
 ) -> None:
-    filled(cache, provider)
+    before = filled(cache, provider)
     provider.histories["AAPL"] = History([], [], [])
 
-    assert cache.update("AAPL") == UpdateResult(0, None, True)
+    with pytest.raises(ProviderUnavailable):
+        cache.update("AAPL")
+
+    assert cache.latest("AAPL", 10) == before
 
 
 def test_an_interrupted_split_rebuild_is_redone(
@@ -639,3 +644,107 @@ def test_updating_the_candles_leaves_the_fundamentals(
     cache.update("AAPL")
 
     assert path.read_text() == before
+
+
+# 30 sessions of AAPL up to 2026-10-29, AFTER_CLOSE's session.
+LONG = sessions_in_range("XNYS", date(2026, 9, 18), date(2026, 10, 29))
+
+
+def long_history(*missing: date) -> History:
+    """AAPL on LONG, its close rising by 1, without the `missing` sessions."""
+    candles = [stock_candle(day, 100.0 + i) for i, day in enumerate(LONG)]
+    return History([c for c in candles if c.date not in missing], [], [])
+
+
+@pytest.mark.parametrize("back", [1, 10])
+def test_a_session_published_late_is_added_to_a_current_cache(
+    cache: StockCache, provider: FakeProvider, back: int
+) -> None:
+    # @AC1 @AC2
+    late = LONG[-1 - back]
+    provider.now = AFTER_CLOSE
+    provider.histories["AAPL"] = long_history(late)
+    cache.update("AAPL")
+    assert cache.update("AAPL") == UpdateResult(0, None, True)  # Still missing
+
+    provider.histories["AAPL"] = long_history()
+
+    assert cache.update("AAPL") == UpdateResult(1, None, True)
+    assert provider.history_calls[-1] == ("AAPL", LONG[-11])
+    assert cache.latest("AAPL", 100) == long_history().candles
+    assert cache.update("AAPL") == UpdateResult(0, None, False)
+
+
+def test_a_late_session_and_the_next_day_are_added_together(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    # @AC1
+    provider.now = AFTER_CLOSE - timedelta(days=1)
+    provider.histories["AAPL"] = long_history(LONG[-4])
+    cache.update("AAPL")
+    provider.now = AFTER_CLOSE
+    provider.histories["AAPL"] = long_history()
+
+    assert cache.update("AAPL") == UpdateResult(2, None, True)
+    assert cache.latest("AAPL", 100) == long_history().candles
+
+
+def test_a_gap_more_than_10_sessions_old_is_not_asked_for(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    # @AC8
+    provider.now = AFTER_CLOSE
+    provider.histories["AAPL"] = long_history(LONG[-12])
+    cache.update("AAPL")
+
+    assert cache.update("AAPL") == UpdateResult(0, None, False)
+
+
+def test_a_young_stock_has_no_gap_before_its_first_session(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    # @AC8
+    provider.now = AFTER_CLOSE
+    provider.histories["AAPL"] = long_history(*LONG[:-3])
+    cache.update("AAPL")
+
+    assert cache.update("AAPL") == UpdateResult(0, None, False)
+
+
+def test_a_crash_while_adding_a_late_session_leaves_the_old_file(
+    cache: StockCache, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider.now = AFTER_CLOSE
+    provider.histories["AAPL"] = long_history(LONG[-4])
+    cache.update("AAPL")
+    before = cache.latest("AAPL", 100)
+    provider.histories["AAPL"] = long_history()
+    swap = os.replace
+
+    def crash_on_candles(source: Path, target: Path) -> None:
+        if target.name == "candles.csv":
+            raise OSError("killed")
+        swap(source, target)
+
+    monkeypatch.setattr(stock_cache.os, "replace", crash_on_candles)
+    with pytest.raises(OSError):
+        cache.update("AAPL")
+    assert cache.latest("AAPL", 100) == before
+
+    monkeypatch.setattr(stock_cache.os, "replace", swap)
+    cache.update("AAPL")
+    assert cache.latest("AAPL", 100) == long_history().candles
+
+
+def test_a_split_still_rebuilds_a_cache_with_a_gap(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    provider.now = AFTER_CLOSE - timedelta(days=1)
+    provider.histories["AAPL"] = long_history(LONG[-4])
+    cache.update("AAPL")
+    provider.now = AFTER_CLOSE
+    halved = [stock_candle(c.date, c.close / 2) for c in long_history().candles]
+    provider.histories["AAPL"] = History(halved, [], [Split(LONG[-1], 2.0)])
+
+    assert cache.update("AAPL").rebuilt is not None
+    assert cache.latest("AAPL", 100) == halved
