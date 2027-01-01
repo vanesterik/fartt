@@ -274,17 +274,23 @@ class YFinanceProvider:
                 f"Yahoo's history for '{ticker}' lacks {', '.join(missing)}"
             )
 
-        newest = newest_closed_session(exchange, self._clock())
+        now = self._clock()
+        newest = newest_closed_session(exchange, now)
+        today = exchange_date(exchange, now)
         candles: list[Candle] = []
         dividends: list[Dividend] = []
         splits: list[Split] = []
         for day, values in _rows(frame):
-            if day > newest or (start is not None and day < start):
+            if start is not None and day < start:
+                continue
+            # Yahoo rescales the earlier rows as soon as the split's session
+            # opens, so the split is kept before that session closes.
+            if values["Stock Splits"] and day <= today:
+                splits.append(Split(day, values["Stock Splits"]))
+            if day > newest:
                 continue
             if values["Dividends"]:
                 dividends.append(Dividend(day, values["Dividends"]))
-            if values["Stock Splits"]:
-                splits.append(Split(day, values["Stock Splits"]))
             if any(math.isnan(values[column]) for column in _PRICES):
                 continue
             volume = values["Volume"]

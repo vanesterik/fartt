@@ -22,6 +22,7 @@ from fartt.data import (
     ScreenFilters,
     UnknownIndustry,
     UnknownTicker,
+    exchange_date,
     newest_closed_session,
     normalise_ticker,
 )
@@ -109,7 +110,9 @@ class FakeProvider:
         self.history_calls.append((ticker, start))
         if start is None and self.fail_on_full_history:
             raise ProviderUnavailable("Fake provider failed on the full history")
-        newest = newest_closed_session(self.listings[ticker].exchange, self.now)
+        exchange = self.listings[ticker].exchange
+        newest = newest_closed_session(exchange, self.now)
+        today = exchange_date(exchange, self.now)
 
         def keep(day: date) -> bool:
             return (start is None or day >= start) and day <= newest
@@ -118,7 +121,12 @@ class FakeProvider:
         return History(
             [c for c in stored.candles if keep(c.date)],
             [d for d in stored.dividends if keep(d.date)],
-            [s for s in stored.splits if keep(s.date)],
+            # As the real provider: also the split of a session still open.
+            [
+                s
+                for s in stored.splits
+                if (start is None or s.date >= start) and s.date <= today
+            ],
         )
 
     def quote(self, ticker: str) -> Quote:

@@ -186,6 +186,24 @@ def test_history_drops_the_forming_session() -> None:
     assert [c.date for c in history.candles] == [date(2026, 10, 28)]
 
 
+def test_history_keeps_the_split_of_the_session_still_open() -> None:
+    # Yahoo has already rescaled the earlier candles for it.
+    rows = [("2026-10-28", row(10.0)), ("2026-10-29", row(11.0, split=10.0))]
+    provider, _ = provider_for(FakeTicker(frame(rows)), now=DURING_SESSION)
+
+    history = provider.history("AAPL", None)
+
+    assert [c.date for c in history.candles] == [date(2026, 10, 28)]
+    assert history.splits == [Split(date(2026, 10, 29), 10.0)]
+
+
+def test_history_drops_a_split_announced_for_a_later_day() -> None:
+    rows = [("2026-10-29", row(11.0)), ("2026-10-30", row(11.0, split=10.0))]
+    provider, _ = provider_for(FakeTicker(frame(rows)), now=DURING_SESSION)
+
+    assert provider.history("AAPL", None).splits == []
+
+
 def test_history_drops_rows_before_start_and_rows_with_nan_prices() -> None:
     nan_close = row(12.0)
     nan_close[3] = float("nan")
