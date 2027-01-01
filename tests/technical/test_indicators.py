@@ -9,6 +9,7 @@ import talib
 
 from fartt.data import Candle
 from fartt.technical import MovingAverage, calculate_indicators, moving_average
+from fartt.technical.indicators import macd_lines, round_value, rsi_line
 from tests.fakes import stock_candle
 
 START = date(2020, 1, 1)
@@ -265,6 +266,48 @@ def test_a_suspended_stock_has_no_rsi() -> None:
     assert result.rsi is None
     assert result.note is not None
     assert "rsi is undefined" in result.note
+
+
+def test_the_reasons_are_the_note_in_parts() -> None:
+    short = calculate_indicators(candles(rising(20)))
+    assert list(short.missing) == [
+        "sma_20",
+        "sma_50",
+        "sma_200",
+        "ema_20",
+        "macd",
+        "volume",
+    ]
+    assert short.missing["macd"] == "macd needs 34 sessions, 20 are cached."
+    assert short.note == " ".join(short.missing.values())
+    suspended = calculate_indicators(candles([*walk(300), *[50.0] * 15]))
+    assert suspended.missing == {
+        "rsi": "rsi is undefined: the close hasn't moved in 15 sessions."
+    }
+    complete = calculate_indicators(candles(walk(300)))
+    assert (complete.missing, complete.note) == ({}, None)
+
+
+def test_the_lines_hold_every_sessions_own_reading() -> None:
+    # The close doesn't move for 18 sessions: 4 of them have no RSI.
+    closes = [*walk(60), *[50.0] * 18, *walk(30)]
+    array = np.array(closes)
+    rsi, macd = rsi_line(array), macd_lines(array)
+    for i in range(len(closes)):
+        then = calculate_indicators(candles(closes[: i + 1]))
+        if then.rsi is None:
+            assert np.isnan(rsi[i])
+        else:
+            assert round_value(rsi[i]) == then.rsi.value
+        if then.macd is None:
+            assert np.isnan(macd[2][i])
+        else:
+            assert [round_value(line[i]) for line in macd] == [
+                then.macd.line,
+                then.macd.signal,
+                then.macd.histogram,
+            ]
+    assert np.isnan(rsi).sum() == 14 + 4
 
 
 def test_a_zero_close_leaves_the_fraction_null() -> None:

@@ -119,6 +119,10 @@ class Indicators(BaseModel):
         default=None,
         description="Which indicators are null and why, if any.",
     )
+    missing: dict[str, str] = Field(
+        default_factory=dict,
+        description="Why each null indicator is null, by name: the note in parts.",
+    )
 
 
 def round_value(value: float) -> float:
@@ -235,6 +239,33 @@ def _volume(candles: list[Candle], ex_dividend: frozenset[date]) -> Volume:
     )
 
 
+def rsi_line(
+    closes: Array, config: TechnicalIndicatorsConfig = DEFAULT_CONFIG
+) -> Array:
+    """
+    The RSI on every session, as `calculate_indicators` gives it as of that
+    one: NaN before there are enough, and while the close hasn't moved.
+    """
+    line = RSI(closes, timeperiod=config.rsi.period)
+    sessions = config.rsi.period + 1
+    if len(closes) >= sessions:
+        windows = np.lib.stride_tricks.sliding_window_view(closes, sessions)
+        line[sessions - 1 :][np.ptp(windows, axis=1) == 0] = np.nan
+    return line
+
+
+def macd_lines(
+    closes: Array, config: TechnicalIndicatorsConfig = DEFAULT_CONFIG
+) -> tuple[Array, Array, Array]:
+    """The MACD line, its signal line and the histogram on every session."""
+    return MACD(
+        closes,
+        fastperiod=config.macd.fast_period,
+        slowperiod=config.macd.slow_period,
+        signalperiod=config.macd.signal_period,
+    )
+
+
 def calculate_indicators(
     candles: list[Candle],
     ex_dividend: frozenset[date] = frozenset(),
@@ -252,11 +283,11 @@ def calculate_indicators(
     closes = np.array([c.close for c in candles], dtype=np.float64)
     highs = np.array([c.high for c in candles], dtype=np.float64)
     lows = np.array([c.low for c in candles], dtype=np.float64)
-    notes: list[str] = []
+    missing: dict[str, str] = {}
 
     def enough(name: str, needs: int) -> bool:
         if count < needs:
-            notes.append(f"{name} needs {needs} sessions, {count} are cached.")
+            missing[name] = f"{name} needs {needs} sessions, {count} are cached."
             return False
         return True
 
@@ -280,7 +311,7 @@ def calculate_indicators(
             # No gains and no losses over the period, as on a suspended stock:
             # TA-Lib keeps the old reading or reports 0 (oversold), and either
             # would look real.
-            notes.append(
+            missing["rsi"] = (
                 f"rsi is undefined: the close hasn't moved in {len(recent)} sessions."
             )
         else:
@@ -289,14 +320,7 @@ def calculate_indicators(
     macd = None
     warm_up = config.macd.slow_period + config.macd.signal_period - 1
     if enough("macd", warm_up):
-        macd = _macd(
-            *MACD(
-                closes,
-                fastperiod=config.macd.fast_period,
-                slowperiod=config.macd.slow_period,
-                signalperiod=config.macd.signal_period,
-            )
-        )
+        macd = _macd(*macd_lines(closes, config))
 
     atr = None
     if enough("atr", ATR_PERIOD + 1):
@@ -326,5 +350,6 @@ def calculate_indicators(
         macd=macd,
         atr=atr,
         volume=volume,
-        note=" ".join(notes) or None,
+        note=" ".join(missing.values()) or None,
+        missing=missing,
     )
