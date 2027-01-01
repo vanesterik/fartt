@@ -1,5 +1,6 @@
 import os
 import sys
+import textwrap
 from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import UTC, date, datetime
@@ -22,6 +23,7 @@ from fartt.data import (
     SUFFIX_CALENDARS,
     Candle,
     Dividend,
+    IndustryListing,
     Listing,
     MarketName,
     NoStatements,
@@ -30,6 +32,7 @@ from fartt.data import (
     ScreenFilters,
     Sector,
     Split,
+    UnknownIndustry,
     UnknownTicker,
     UnsupportedExchange,
     YFinanceProvider,
@@ -59,7 +62,9 @@ from fartt.fundamentals import (
     WarningSign,
     YearFigures,
     calculate_fundamentals,
+    listed_shares,
     rate_pairs,
+    split_factor,
 )
 from fartt.journal import (
     BENCHMARK,
@@ -89,6 +94,19 @@ from fartt.market_regime import (
     RegimeStamp,
     RegimeSummary,
     market_of,
+)
+from fartt.peers import (
+    MAX_PEERS,
+    MIN_MARKET_VALUE,
+    RATIOS,
+    AgainstPeers,
+    Peer,
+    PeerCompany,
+    RatioName,
+    Ratios,
+    choose_peers,
+    compare_with_peers,
+    industries_of,
 )
 from fartt.performance import (
     MAX_TICKERS,
@@ -182,6 +200,11 @@ from fartt.trade_plan import (
     TradePlan,
     calculate_plan,
 )
+from fartt.valuation_history import (
+    KNOWN_AFTER_DAYS,
+    AgainstPast,
+    calculate_valuation_history,
+)
 
 # Claude Code caps MCP tool output at about 25k tokens by default, and
 # numbers cost roughly one token per three characters. 200 compact rows stay
@@ -249,6 +272,9 @@ INSTRUCTIONS = (
     "get_fundamentals returns a stock's margins, growth, debt and valuation, "
     "worked out from its financial statements, with named warning signs: they "
     "are evidence, not a verdict, and no signs doesn't mean the stock is sound. "
+    "compare_peers puts a stock's P/E, P/B and EV/EBITDA beside similar "
+    "companies and its own past: a low ratio isn't a reason to buy, and the "
+    "answer isn't a verdict. "
     "get_events returns when a stock next reports earnings and goes "
     "ex-dividend, and warns when earnings fall inside a call's horizon, where "
     "they can gap the price through a stop. "
@@ -1931,6 +1957,60 @@ def _sector_strength(
 _MARKET_LABELS: dict[MarketName, str] = {"us": "US", "europe": "European"}
 
 
+class MarketRates(NamedTuple):
+    rates: dict[str, float]  # Units of each currency per euro, EUR at 1.0
+    sessions: dict[str, date]  # The session of each rate but EUR's
+    unlisted: dict[str, str]  # Why a pair can't be served at all
+
+
+def _market_rates(tool: str, cache: StockCache) -> MarketRates:
+    """The newest cached rate of each currency the markets trade in."""
+    pairs = {
+        currency: pair
+        for currencies in MARKET_CURRENCIES.values()
+        for currency in currencies
+        if (pair := fx_pair(currency)) is not None
+    }
+    _, unlisted = _update_all(tool, cache, pairs.values())
+    reader = _CachedReader(tool, cache)
+    rates = {"EUR": 1.0}
+    rate_sessions: dict[str, date] = {}
+    for currency, pair in pairs.items():
+        candles = [] if pair in unlisted else reader.candles(pair)
+        if candles:
+            rates[currency] = round(candles[-1].close, RATE_DECIMALS)
+            rate_sessions[currency] = candles[-1].date
+    return MarketRates(rates, rate_sessions, unlisted)
+
+
+def _unrated(found: MarketRates, market: MarketName) -> str | None:
+    """Why the market can't be searched for want of a rate, if it can't."""
+    for currency in MARKET_CURRENCIES[market]:
+        if currency not in found.rates and (pair := fx_pair(currency)) is not None:
+            reason = found.unlisted.get(pair, "the data provider is unreachable")
+            return f"no EUR/{currency} rate is cached; {reason}"
+    return None
+
+
+def _old_rates(
+    cache: StockCache, found: MarketRates, markets: Iterable[MarketName]
+) -> list[str]:
+    """A sentence per rate of the markets from before the newest closed session."""
+    sentences: list[str] = []
+    for market in markets:
+        for currency in MARKET_CURRENCIES[market]:
+            pair = fx_pair(currency)  # EUR needs none
+            if currency not in found.sessions or pair is None:
+                continue
+            newest = cache.newest_closed_session(pair)
+            if found.sessions[currency] < newest:
+                sentences.append(
+                    f"The EUR/{currency} rate is from {found.sessions[currency]}, "
+                    f"not from {newest}, the newest closed session."
+                )
+    return sentences
+
+
 def _screen(
     cache: StockCache,
     journal: Journal,
@@ -1950,21 +2030,8 @@ def _screen(
     # Oldest first, so the newest open call on a ticker wins.
     open_calls = {d.ticker: d.id for d in decisions if _status(d, scores) == "open"}
     fetched_at = cache.clock().astimezone(UTC).replace(microsecond=0)
-    pairs = {
-        currency: pair
-        for currencies in MARKET_CURRENCIES.values()
-        for currency in currencies
-        if (pair := fx_pair(currency)) is not None
-    }
-    _, unlisted = _update_all(tool, cache, pairs.values())
-    reader = _CachedReader(tool, cache)
-    rates = {"EUR": 1.0}
-    rate_sessions: dict[str, date] = {}
-    for currency, pair in pairs.items():
-        candles = [] if pair in unlisted else reader.candles(pair)
-        if candles:
-            rates[currency] = round(candles[-1].close, RATE_DECIMALS)
-            rate_sessions[currency] = candles[-1].date
+    found_rates = _market_rates(tool, cache)
+    rates = found_rates.rates
 
     filters = ScreenFilters(
         min_market_cap={
@@ -1979,12 +2046,10 @@ def _screen(
     # by one listing.
     found: dict[MarketName, list[ScreenedStock]] = {}
     missing: dict[MarketName, str] = {}
-    for name, currencies in MARKET_CURRENCIES.items():
-        unrated = [currency for currency in currencies if currency not in rates]
-        if unrated:
-            pair = pairs[unrated[0]]
-            reason = unlisted.get(pair, "the data provider is unreachable")
-            missing[name] = f"no EUR/{unrated[0]} rate is cached; {reason}"
+    for name in MARKET_CURRENCIES:
+        unrated = _unrated(found_rates, name)
+        if unrated is not None:
+            missing[name] = unrated
             continue
         try:
             found[name] = cache.provider.screen(name, filters)
@@ -2020,16 +2085,7 @@ def _screen(
                 f"Its listings weren't compared with the {other} ones, so a "
                 "company listed in both can show another listing than usual."
             )
-    for name in found:
-        for currency in MARKET_CURRENCIES[name]:
-            if currency not in rate_sessions:  # EUR needs none
-                continue
-            newest = cache.newest_closed_session(pairs[currency])
-            if rate_sessions[currency] < newest:
-                warnings.append(
-                    f"The EUR/{currency} rate is from {rate_sessions[currency]}, "
-                    f"not from {newest}, the newest closed session."
-                )
+    warnings.extend(_old_rates(cache, found_rates, found))
 
     logger.info(f"{tool}: " + ", ".join(f"{m} {s.passed}" for m, s in screens.items()))
     return ScreenResult(
@@ -2101,9 +2157,10 @@ class FundamentalsResult(BaseModel):
     note: str | None = None
 
 
-def _fundamentals(cache: StockCache, ticker: str) -> FundamentalsResult:
-    """get_fundamentals's work; see the tool."""
-    tool = "get_fundamentals"
+def _fundamentals(
+    cache: StockCache, ticker: str, tool: str = "get_fundamentals"
+) -> FundamentalsResult:
+    """get_fundamentals's work; see the tool. `tool` names it in messages."""
     _refuse_exchange_rate(ticker, f"{tool} works")
     snapshot = _snapshot(tool, cache, ticker, 1)
     listing = snapshot.listing
@@ -2203,6 +2260,296 @@ def _fundamentals(cache: StockCache, ticker: str) -> FundamentalsResult:
         is_current=is_current,
         warning=" ".join(w for w in warnings if w) or None,
         note=figures.note,
+    )
+
+
+# A failed peer's reason is cut to this many characters, to keep the answer short.
+MAX_PEER_NOTE = 160
+
+
+class PeersSources(BaseModel):
+    provider: str = Field(description="Where the statements and the search come from")
+    fetched_at: datetime = Field(description="When the stock's statements were, UTC")
+    based_on: date = Field(description="The session of the stock's close")
+    rate_session: date | None = Field(
+        description="The session of the exchange rate, when one was used"
+    )
+    peer_basis: str = Field(description="What the peer comparison compares")
+    past_basis: str | None = Field(
+        description="What the past compares; null when against_past is"
+    )
+
+
+class PeersResult(BaseModel):
+    ticker: str
+    name: str
+    market: MarketName = Field(description="The stock's own market")
+    industry: str | None = Field(description="Its industry, by Yahoo")
+    market_value: int | None = Field(description="The market value, in EUR")
+    based_on: date = Field(description="The session of the close")
+    peers: list[Peer] | None = Field(
+        description=f"At most {MAX_PEERS}, own market first, closest in size first"
+    )
+    against_peers: AgainstPeers | None
+    against_past: AgainstPast | None
+    sources: PeersSources
+    missing: list[MissingFigure] = Field(description="Every missing part, and why")
+    is_current: bool = Field(
+        description="False when the stock's figures or close couldn't be updated"
+    )
+    warning: str | None = None
+    note: str | None = None
+
+
+class _PeerSearch(NamedTuple):
+    peers: list[PeerCompany] | None  # None when they can't be found
+    reason: str | None  # Why not
+    warnings: list[str]  # A market that couldn't be searched
+    searched: list[MarketName]
+
+
+def _search_peers(
+    tool: str,
+    cache: StockCache,
+    found_rates: MarketRates,
+    result: FundamentalsResult,
+    market: MarketName,
+    market_value: float | None,
+    no_value: str | None,
+) -> _PeerSearch:
+    """The peers of the stock `result` describes, or why there are none."""
+    ticker, industry = result.ticker, result.industry
+
+    def without(reason: str) -> _PeerSearch:
+        return _PeerSearch(None, reason, [], [])
+
+    if industry is None:
+        return without(f"Yahoo gives no industry for {ticker}")
+    if market_value is None:
+        return without(no_value or "the market value isn't known")
+
+    floor = {
+        currency: MIN_MARKET_VALUE * rate
+        for currency, rate in found_rates.rates.items()
+    }
+    other: MarketName = "us" if market == "europe" else "europe"
+    found: dict[MarketName, list[IndustryListing]] = {}
+    failed: dict[MarketName, str] = {}
+    for name in (market, other):
+        unrated = _unrated(found_rates, name)
+        if unrated is not None:
+            failed[name] = unrated
+            continue
+        try:
+            found[name] = cache.provider.industry_listings(
+                name, industries_of(industry), floor
+            )
+        except ProviderUnavailable as error:
+            logger.warning(f"{tool} {name}: {error}")
+            failed[name] = str(error).rstrip(".")
+        except UnknownIndustry as error:
+            logger.warning(f"{tool} {ticker}: {error}")
+            return without(f"Yahoo's search has no industry '{industry}'")
+
+    warnings = [
+        f"The {_MARKET_LABELS[name]} market couldn't be searched for peers: "
+        f"{reason}. Try again later."
+        for name, reason in failed.items()
+    ]
+    if not found:
+        return without(" ".join(warnings))
+    peers = choose_peers(
+        ticker, result.name, market, market_value, found, found_rates.rates
+    )
+    searched = list(found)
+    if not peers:
+        where = f" in the {_MARKET_LABELS[searched[0]]} market" if failed else ""
+        reason = (
+            f"no other company in {industry} worth at least EUR "
+            f"{MIN_MARKET_VALUE / 1e9:g} billion was found{where}"
+        )
+        return _PeerSearch(None, reason, warnings, searched)
+    return _PeerSearch(peers, None, warnings, searched)
+
+
+def _missing_ratios(result: FundamentalsResult) -> dict[RatioName, str]:
+    """Why each ratio of `result` that is null is null."""
+    reasons = {m.field: m.reason for m in result.missing}
+    return {
+        ratio: reasons[field]
+        for ratio in RATIOS
+        if (field := f"valuation.{ratio}") in reasons
+    }
+
+
+def _peer(tool: str, cache: StockCache, company: PeerCompany) -> Peer:
+    """A peer with the ratios `get_fundamentals` gives it, or why it has none."""
+    try:
+        result = _fundamentals(cache, company.ticker, tool)
+    except ToolError as error:
+        return Peer(
+            **company._asdict(),
+            pe=None,
+            pb=None,
+            ev_to_ebitda=None,
+            is_current=False,
+            note=textwrap.shorten(str(error), MAX_PEER_NOTE, placeholder="..."),
+        )
+    # Ratios with the same reason are named together.
+    reasons: dict[str, list[str]] = {}
+    for ratio, reason in _missing_ratios(result).items():
+        reasons.setdefault(reason.removeprefix("not meaningful: "), []).append(ratio)
+    notes = [f"{', '.join(ratios)}: {reason}" for reason, ratios in reasons.items()]
+    if not result.is_current:
+        fetched = exchange_date(calendar_for(company.ticker), result.sources.fetched_at)
+        notes.append(f"as of {min(fetched, result.sources.based_on).isoformat()}")
+    return Peer(
+        **company._asdict(),
+        pe=result.valuation.pe,
+        pb=result.valuation.pb,
+        ev_to_ebitda=result.valuation.ev_to_ebitda,
+        is_current=result.is_current,
+        note="; ".join(notes) or None,
+    )
+
+
+def _peer_basis(income: StatementPeriod) -> str:
+    stock = (
+        "the stock has none"
+        if income.ends is None
+        else f"the stock's is the trailing twelve months to {income.ends}"
+        if income.basis == "ttm"
+        else f"the stock's is the fiscal year to {income.ends}"
+    )
+    return f"Each company's current period, as get_fundamentals gives it; {stock}."
+
+
+def _past_basis(last_year: date | None) -> str:
+    now = "" if last_year is None else f"; now on the year to {last_year}"
+    return (
+        "Each session on the last fiscal year that had ended at least "
+        f"{KNOWN_AFTER_DAYS} days before it{now}."
+    )
+
+
+def _compare_peers(cache: StockCache, ticker: str) -> PeersResult:
+    """compare_peers's work; see the tool."""
+    tool = "compare_peers"
+    result = _fundamentals(cache, ticker, tool)
+    ticker = result.ticker
+    exchange = calendar_for(ticker)
+    market = market_of(exchange)
+    reader = _CachedReader(tool, cache)
+    try:
+        cached = cache.fundamentals(ticker)
+    except CACHE_ERRORS as error:
+        raise _cache_error(tool, ticker, error) from error
+    assert cached is not None  # _fundamentals has just read it
+    data = cached.fundamentals
+    fetched_on = exchange_date(exchange, cached.fetched_at)
+    candles = reader.candles(ticker)
+    splits = reader.splits(ticker)
+
+    found_rates = _market_rates(tool, cache)
+    shares = listed_shares(data)
+    rate = found_rates.rates.get(result.listing_currency)
+    market_value: float | None = None
+    no_value: str | None = None
+    if shares is None:
+        no_value = "the market value isn't known"
+    elif rate is None:
+        no_value = f"no EUR/{result.listing_currency} rate is cached"
+    else:
+        market_value = (
+            shares * split_factor(splits, fetched_on) * candles[-1].close / rate
+        )
+
+    missing: list[MissingFigure] = []
+    if no_value is not None:
+        missing.append(MissingFigure(field="market_value", reason=no_value))
+    search = _search_peers(
+        tool, cache, found_rates, result, market, market_value, no_value
+    )
+    peers: list[Peer] | None = None
+    against_peers: AgainstPeers | None = None
+    if search.peers is None:
+        missing.append(MissingFigure(field="peers", reason=search.reason or ""))
+    else:
+        peers = [_peer(tool, cache, company) for company in search.peers]
+        stock = Ratios(
+            pe=result.valuation.pe,
+            pb=result.valuation.pb,
+            ev_to_ebitda=result.valuation.ev_to_ebitda,
+        )
+        against_peers, gaps = compare_with_peers(
+            stock, _missing_ratios(result), peers, market
+        )
+        missing.extend(gaps)
+
+    pairs = rate_pairs(data.currency, result.listing_currency)
+    _, unlisted = _update_all(tool, cache, pairs)
+    history = calculate_valuation_history(
+        data,
+        result.kind,
+        fetched_on,
+        candles,
+        result.listing_currency,
+        splits,
+        {p: [] if p in unlisted else reader.candles(p) for p in pairs},
+    )
+    missing.extend(history.missing)
+
+    # When neither market could be searched, the reason already says why.
+    searched_warnings = search.warnings if search.searched else []
+    warnings = [
+        result.warning,
+        *searched_warnings,
+        *_old_rates(cache, found_rates, search.searched),
+    ]
+    if history.warning and history.warning not in (result.warning or ""):
+        warnings.append(history.warning)
+
+    notes: list[str] = []
+    others = sum(p.market != market for p in peers or ())
+    if peers is not None and others:
+        other = _MARKET_LABELS["us" if market == "europe" else "europe"]
+        plural = "" if len(peers) == 1 else "s"
+        verb = "is" if others == 1 else "are"
+        notes.append(
+            f"{others} of the {len(peers)} peer{plural} {verb} listed in the "
+            f"{other} market."
+        )
+    if result.note:
+        notes.append(result.note)
+
+    logger.info(
+        f"{tool} {ticker}: {len(peers or ())} peers, "
+        f"past={history.against_past is not None}, current={result.is_current}"
+    )
+    return PeersResult(
+        ticker=ticker,
+        name=result.name,
+        market=market,
+        industry=result.industry,
+        market_value=None if market_value is None else round(market_value),
+        based_on=result.sources.based_on,
+        peers=peers,
+        against_peers=against_peers,
+        against_past=history.against_past,
+        sources=PeersSources(
+            provider="Yahoo Finance",
+            fetched_at=result.sources.fetched_at,
+            based_on=result.sources.based_on,
+            rate_session=result.sources.rate_session,
+            peer_basis=_peer_basis(result.sources.income),
+            past_basis=(
+                None if history.against_past is None else _past_basis(history.last_year)
+            ),
+        ),
+        missing=missing,
+        is_current=result.is_current,
+        warning=" ".join(w for w in warnings if w) or None,
+        note=" ".join(notes) or None,
     )
 
 
@@ -2737,6 +3084,24 @@ def build_server(
         mean the stock is sound.
         """
         return _fundamentals(cache, ticker)
+
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
+    def compare_peers(
+        ticker: Annotated[
+            str,
+            Field(description="One ticker in Yahoo's format: AAPL, ASML.AS."),
+        ],
+    ) -> PeersResult:
+        """
+        Return a stock's P/E, P/B and EV/EBITDA beside up to 8 companies of its
+        industry, its own market's first, and beside its own past of up to four
+        years. against_peers compares current figures; against_past uses the last
+        fiscal year known at each session, so the stock's two values can differ.
+        missing lists every part that isn't there, with the reason. A low ratio
+        isn't a reason to buy, and the answer isn't a verdict: read which companies
+        the peers are. The first call on a stock can take 20 seconds.
+        """
+        return _compare_peers(cache, ticker)
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def get_events(
