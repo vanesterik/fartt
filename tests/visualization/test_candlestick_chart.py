@@ -21,6 +21,7 @@ from fartt.visualization.candlestick_chart import (
     chart_title,
     draw_candlestick_chart,
     price_view,
+    spread_labels,
 )
 from tests.fakes import stock_candle
 
@@ -258,3 +259,59 @@ def test_bands_keep_the_colors_and_the_size(count: int) -> None:
         (240, 83, 79),
     ]:
         assert min(max(abs(a - b) for a, b in zip(wanted, c)) for c in colors) <= 5
+
+
+@pytest.mark.parametrize("volume", [1e6, 0.0])
+@pytest.mark.parametrize("count", [20, 500])
+@pytest.mark.parametrize("scale", [1.0, 120.0])
+def test_labels_stand_clear_to_the_right_of_the_last_candle(
+    volume: float, count: int, scale: float
+) -> None:
+    # @AC4
+    candles = [
+        c._replace(
+            open=c.open * scale,
+            high=c.high * scale,
+            low=c.low * scale,
+            close=c.close * scale,
+        )
+        for c in walk(800, volume)
+    ]
+    bands = crowded(candles)
+    figure = build_figure(candles, count, AVERAGES, "Zones", bands)
+    price = figure.axes[0]
+    figure.canvas.draw()
+    *labels, session = price.texts
+    assert [t.get_text() for t in labels] == [
+        f"{b.side[0].upper()} {b.low:g}-{b.high:g} · {b.strength}" for b in bands
+    ]
+    assert session.get_text() == f"Zones as of {candles[-1].date.isoformat()}"
+    boxes = [t.get_bbox_patch().get_window_extent() for t in labels]  # type: ignore[union-attr]
+    last = price.transData.transform((count - 0.5, 0))[0]
+    panel = price.get_window_extent()
+    for box in boxes:
+        assert last < box.x0 and box.x1 <= panel.x1
+        assert panel.y0 <= box.y0 and box.y1 <= panel.y1
+    boxes.sort(key=lambda box: box.y0)
+    assert all(a.y1 <= b.y0 for a, b in itertools.pairwise(boxes))
+
+
+def test_the_panels_keep_sharing_their_dates_with_bands() -> None:
+    candles = walk(400)
+    axes = build_figure(candles, 120, AVERAGES, "Zones", crowded(candles)).axes
+    assert axes[0].get_xlim() == axes[2].get_xlim()
+
+
+@pytest.mark.parametrize(
+    ("centres", "expected"),
+    [
+        ([50.0, 20.0], [50.0, 20.0]),
+        ([50.0, 52.0], [50.0, 60.0]),
+        ([99.0, 98.0], [95.0, 85.0]),
+        ([1.0, 2.0], [5.0, 15.0]),
+        ([], []),
+    ],
+)
+def test_labels_are_spread(centres: list[float], expected: list[float]) -> None:
+    # @AC4
+    assert spread_labels(centres, 10.0, 0.0, 100.0) == expected
