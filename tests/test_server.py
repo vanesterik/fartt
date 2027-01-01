@@ -334,6 +334,7 @@ async def test_the_tools_are_listed(tmp_path: Path) -> None:
 
     assert sorted(tool.name for tool in tools) == [
         "compare_peers",
+        "estimate_value",
         "get_analysis_procedure",
         "get_candles",
         "get_checkin_procedure",
