@@ -119,7 +119,7 @@ async def test_it_returns_the_facts_and_the_saved_image(tmp_path: Path) -> None:
     assert image.mime_type == "image/png"
     assert base64.b64decode(image.data) == path.read_bytes()
     with Image.open(io.BytesIO(path.read_bytes())) as drawn:
-        assert drawn.size == (1200, 750)
+        assert drawn.size == (1200, 1000)
 
 
 @pytest.mark.anyio
