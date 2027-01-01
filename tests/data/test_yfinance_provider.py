@@ -1,10 +1,14 @@
+import json
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pandas as pd
 import pytest
+import yfinance
+from curl_cffi.requests import Session
 from yfinance import EquityQuery
+from yfinance.data import YfData
 from yfinance.exceptions import (
     YFPricesMissingError,
     YFRateLimitError,
@@ -908,10 +912,62 @@ def test_an_incomplete_news_item_is_left_out(changes: dict[str, Any]) -> None:
     assert [a.title for a in provider.news("INGA.AS").articles] == ["Kept"]
 
 
-def test_a_listed_stock_without_news_has_no_articles() -> None:  # @AC5
-    provider, _ = provider_for(with_news([]))
+def news_answering(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any]
+) -> YFinanceProvider:
+    """
+    A provider on the real yfinance, whose requests to Yahoo all get this
+    answer.
+
+    """
+
+    def request(*args: Any, **kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(
+            status_code=status, text=json.dumps(body), json=lambda: body
+        )
+
+    monkeypatch.setattr(Session, "request", request)
+    monkeypatch.setattr(yfinance.Ticker, "info", property(lambda _: ING_INFO))
+    data = YfData()  # One for the process: put back what the test changes
+    monkeypatch.setattr(data, "_session", data._session)
+    monkeypatch.setattr(data, "_cookie_strategy", data._cookie_strategy)
+    monkeypatch.setattr(data, "_get_cookie_and_crumb", lambda *_: (None, "basic"))
+    return YFinanceProvider()
+
+
+def news_list(edges: list[Any]) -> dict[str, Any]:
+    return {"data": {"lightyearList": {"main": {"edges": edges}}}}
+
+
+def test_a_listed_stock_without_news_has_no_articles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # @AC5
+    provider = news_answering(monkeypatch, 200, news_list([]))
 
     assert provider.news("INGA.AS") == CompanyNews("ING Groep N.V.", [])
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        (500, {"message": "Internal Server Error"}),
+        (401, {"finance": {"error": {"code": "Unauthorized"}}}),
+        (500, news_list([])),
+        (200, {"data": None, "errors": [{"message": "failed"}]}),
+        (200, news_list([]) | {"errors": [{"message": "failed"}]}),
+        (200, {"data": {"lightyearList": None}}),
+        (200, {}),
+        # Every item one Yahoo couldn't serve.
+        (200, news_list([{"node": {"asset": {"__typename": "AssetError"}}}])),
+    ],
+)
+def test_a_failed_news_list_isnt_no_news(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any]
+) -> None:  # @AC8
+    provider = news_answering(monkeypatch, status, body)
+
+    with pytest.raises(ProviderUnavailable, match="news list"):
+        provider.news("INGA.AS")
 
 
 def test_news_raises_what_the_other_methods_raise() -> None:  # @AC8

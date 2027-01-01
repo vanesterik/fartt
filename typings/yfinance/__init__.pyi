@@ -2,9 +2,12 @@
 from typing import Any
 
 import pandas as pd
+from curl_cffi.requests import Response, Session
 
 class Ticker:
-    def __init__(self, ticker: str) -> None: ...
+    def __init__(
+        self, ticker: str, session: Session[Response] | None = None
+    ) -> None: ...
     @property
     def info(self) -> dict[str, Any]: ...
     def history(self, **kwargs: Any) -> pd.DataFrame: ...

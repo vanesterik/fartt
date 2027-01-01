@@ -1,12 +1,16 @@
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+import yfinance
 
 from fartt.data import (
     MarketName,
     ScreenFilters,
     UnknownTicker,
     YFinanceProvider,
+)
+from fartt.data.yfinance_provider import (
+    _YahooSession,  # pyright: ignore[reportPrivateUsage]
 )
 
 
@@ -115,3 +119,12 @@ def test_an_industry_search_finds_the_stocks_own_listing() -> None:
 
     asml = next(x for x in found if x.ticker == "ASML.AS")
     assert None not in asml
+
+
+@pytest.mark.network
+def test_an_empty_news_list_is_told_from_a_failed_one() -> None:
+    # Yahoo answers an unknown ticker's news as it does a stock without news.
+    session = _YahooSession()
+
+    assert yfinance.Ticker("NOSUCHTICKERXYZ", session=session).get_news() == []
+    assert session.answered_no_news()

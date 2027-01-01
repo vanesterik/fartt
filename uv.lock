@@ -360,6 +360,7 @@ name = "fartt"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "curl-cffi" },
     { name = "exchange-calendars" },
     { name = "loguru" },
     { name = "matplotlib" },
@@ -387,6 +388,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "curl-cffi", specifier = ">=0.17.0" },
     { name = "exchange-calendars", specifier = ">=4.13.2" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "matplotlib", specifier = ">=3.10.8" },
