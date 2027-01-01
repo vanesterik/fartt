@@ -438,6 +438,23 @@ def balance_sheet(ends: date = _TTM, **lines: float | None) -> BalanceSheet:
     )
 
 
+def yearly_sheets(**lines: list[float | None]) -> tuple[BalanceSheet, ...]:
+    """A sheet per fiscal year of the example, `lines` (in millions) replacing rows."""
+    rows: dict[str, list[float | None]] = {
+        "equity": [600, 700, 800, 900],
+        "total_debt": [240] * 4,
+        "cash": [140] * 4,
+        "ordinary_shares": [64] * 4,
+    } | lines
+    return tuple(
+        BalanceSheet(
+            ends=ends,
+            **{name: _millions(values[i]) for name, values in rows.items()},
+        )
+        for i, ends in enumerate(_YEARS)
+    )
+
+
 def stock_fundamentals(**changes: Any) -> Fundamentals:
     """The example company as the provider gives it, with `changes`."""
     fields: dict[str, Any] = {
