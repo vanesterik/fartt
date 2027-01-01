@@ -41,7 +41,7 @@ The tools stage 1 waits for are there. When recording starts is the operator's d
 
 There's a way out too. If the plans still trail the index after 60 closed plans or 18 months, whichever comes first, the conclusion is to stop picking stocks and buy the ETF.
 
-**Built so far:** market data, technical analysis, the journal and its scoring, the analysis procedure, trade plans with paper trading, the market regime and sector strength, macro events, fundamentals and earnings dates, peer comparison, and screening. **Next:** news, charts, rule validation, Saxo market data and live orders. The [project board](https://github.com/users/vanesterik/projects/3) has the current state, and the [PRD](docs/product/stock-analysis-prd.md) has the full reasoning.
+**Built so far:** market data, technical analysis, the journal and its scoring, the analysis procedure, trade plans with paper trading, the market regime and sector strength, macro events, fundamentals and earnings dates, peer comparison, the growth a price assumes, and screening. **Next:** news, charts, rule validation, Saxo market data and live orders. The [project board](https://github.com/users/vanesterik/projects/3) has the current state, and the [PRD](docs/product/stock-analysis-prd.md) has the full reasoning.
 
 This is a personal research project: not a product, not financial advice, and not a source of signals.
 
