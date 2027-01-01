@@ -72,6 +72,16 @@ def test_company_events_read_the_fields_yahoo_uses() -> None:
 
 
 @pytest.mark.network
+def test_news_reads_the_fields_yahoo_uses() -> None:
+    news = YFinanceProvider().news("ASML.AS")
+
+    assert news.name.startswith("ASML")
+    assert news.articles
+    assert any(article.summary for article in news.articles)
+    assert all(article.link.startswith("https://") for article in news.articles)
+
+
+@pytest.mark.network
 @pytest.mark.parametrize("market", ["us", "europe"])
 def test_screen_reads_the_fields_yahoo_uses(market: MarketName) -> None:
     filters = ScreenFilters({"EUR": 2e9, "NOK": 20e9, "USD": 2.5e9}, True, 4, None)

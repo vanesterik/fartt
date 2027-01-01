@@ -109,6 +109,23 @@ class CompanyEvents(NamedTuple):
     ex_dividend: date | None  # The next one or the last
 
 
+class Article(NamedTuple):
+    """One news item; only `summary` can be missing."""
+
+    title: str
+    summary: str | None
+    source: str  # The publisher's name
+    published: datetime  # UTC
+    link: str  # The publisher's own page
+
+
+class CompanyNews(NamedTuple):
+    """The articles the provider lists for a stock, in no promised order."""
+
+    name: str  # The company's name
+    articles: list[Article]
+
+
 class ScreenFilters(NamedTuple):
     """What the provider's screener filters on."""
 
