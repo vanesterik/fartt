@@ -3,6 +3,7 @@ import html
 import math
 import numbers
 import re
+import threading
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
@@ -10,6 +11,7 @@ from typing import Any, Protocol, cast
 
 import pandas as pd
 import yfinance
+from curl_cffi.requests import Response, Session
 from yfinance import EquityQuery
 from yfinance.exceptions import YFPricesMissingError, YFTickerMissingError
 
@@ -164,6 +166,39 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+class _YahooSession(Session[Response]):
+    """
+    yfinance's kind of session, keeping the answer to the last request it
+    posted. yfinance reads a failed answer from Yahoo's news list as an empty
+    list and doesn't hand the answer on, so this is what tells it from no news.
+
+    """
+
+    def __init__(self) -> None:
+        super().__init__(impersonate="chrome")
+        self._answers = threading.local()  # Tools can run side by side
+
+    def post(self, url: str, **kwargs: Any) -> Response:
+        response = super().post(url, **kwargs)
+        self._answers.last = response
+        return response
+
+    def forget(self) -> None:
+        self._answers.last = None
+
+    def answered_no_news(self) -> bool:
+        """Whether the last answer was a news list, and one without an item."""
+        response: Response | None = getattr(self._answers, "last", None)
+        if response is None or response.status_code != 200:
+            return False
+        try:
+            body = _block(cast("object", response.json()))
+        except ValueError:
+            return False
+        stream = _block(_block(body.get("data")).get("lightyearList")).get("main")
+        return not body.get("errors") and _block(stream).get("edges") == []
+
+
 class YFinanceProvider:
     """
     `DataProvider` implementation backed by yfinance -- the only module in
@@ -179,11 +214,15 @@ class YFinanceProvider:
 
     def __init__(
         self,
-        ticker_factory: Callable[[str], YahooTicker] = yfinance.Ticker,
+        ticker_factory: Callable[[str], YahooTicker] | None = None,
         clock: Callable[[], datetime] = _now,
         screener: Callable[..., dict[str, Any]] = yfinance.screen,
     ) -> None:
-        self._ticker_factory = ticker_factory
+        # yfinance keeps one session for all its requests: the last one passed.
+        self._session = _YahooSession()
+        self._ticker_factory = ticker_factory or functools.partial(
+            yfinance.Ticker, session=self._session
+        )
         self._clock = clock
         self._screener = screener
         # yfinance logs most failures and returns an empty frame unless told
@@ -355,14 +394,16 @@ class YFinanceProvider:
             source = self._ticker_factory(ticker)
             info = source.info
         _check_listed(ticker, info)
+        unread = f"Yahoo's news list couldn't be read for '{ticker}'"
+        self._session.forget()
         try:
             with _translate_errors(ticker):
                 items = source.get_news(count=_NEWS_ITEMS)
         except UnknownTicker as error:
             # The summary lists the ticker, so the 404 is the news list's own.
-            raise ProviderUnavailable(
-                f"Yahoo's news list couldn't be read for '{ticker}'"
-            ) from error
+            raise ProviderUnavailable(unread) from error
+        if not items and not self._session.answered_no_news():
+            raise ProviderUnavailable(unread)
         articles = [article for item in items if (article := _article(item))]
         return CompanyNews(_name(info, ticker), articles)
 
