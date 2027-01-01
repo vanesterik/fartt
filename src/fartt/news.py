@@ -60,7 +60,7 @@ class NewsItem(BaseModel):
 
 
 class NewsWindow(BaseModel):
-    start: datetime = Field(description="30 days before end, UTC.")
+    start: datetime = Field(description="The days asked for before end, UTC.")
     end: datetime = Field(description="The moment of the call, UTC.")
     covers_from: datetime = Field(
         description=(
@@ -93,14 +93,16 @@ class StockNews(BaseModel):
     )
 
 
-def calculate_news(data: CompanyNews, ticker: str, now: datetime) -> StockNews:
+def calculate_news(
+    data: CompanyNews, ticker: str, now: datetime, days: int = WINDOW_DAYS
+) -> StockNews:
     """
-    The headlines published in the `WINDOW_DAYS` days up to `now`, those that
-    name the company apart from the rest, with what isn't listed counted.
+    The headlines published in the `days` days up to `now`, those that name the
+    company apart from the rest, with what isn't listed counted.
 
     """
     now = now.astimezone(UTC).replace(microsecond=0)
-    start = now - timedelta(days=WINDOW_DAYS)
+    start = now - timedelta(days=days)
     # Nothing below sees an item that wasn't public yet.
     public = sorted(
         (a for a in data.articles if a.published <= now),
@@ -131,6 +133,7 @@ def calculate_news(data: CompanyNews, ticker: str, now: datetime) -> StockNews:
             has_news=bool(in_window),
             names_it=bool(named),
             covers_from=covers_from if covers_from > start else None,
+            days=days,
         ),
     )
 
@@ -171,6 +174,7 @@ def _note(
     has_news: bool,
     names_it: bool,
     covers_from: datetime | None,
+    days: int,
 ) -> str | None:
     if not has_news:
         before = (
@@ -178,8 +182,9 @@ def _note(
             if older
             else ""
         )
+        period = "day" if days == 1 else f"{days} days"
         return (
-            f"Yahoo has no news for this stock in the last {WINDOW_DAYS} days."
+            f"Yahoo has no news for this stock in the last {period}."
             f"{before} That doesn't mean nothing happened."
         )
     notes: list[str] = []

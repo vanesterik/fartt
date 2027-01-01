@@ -141,18 +141,37 @@ async def test_the_largest_answer_stays_under_16000_characters(tmp_path: Path) -
 
 
 @pytest.mark.anyio
+async def test_days_sets_the_window(tmp_path: Path) -> None:  # @AC1
+    fake = fake_provider(article("ASML rises", 3), article("ASML falls", 10))
+
+    week = await call(
+        cache_for(fake, tmp_path), {"ticker": "ASML.AS", "days": 7}, "get_news"
+    )
+    month = await call(cache_for(fake, tmp_path), {"ticker": "ASML.AS"}, "get_news")
+
+    content = week.structured_content
+    assert [i["title"] for i in content["about_company"]] == ["ASML rises"]
+    assert content["window"]["start"] == "2026-10-22T21:00:00Z"
+    assert content["note"] is None
+    assert len(month.structured_content["about_company"]) == 2
+    assert month.structured_content["window"]["start"] == "2026-09-29T21:00:00Z"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("ticker", "said"),
+    ("arguments", "said"),
     [
-        ("NOPE", ["doesn't know NOPE", "Check the ticker"]),
-        ("AS ML", ["isn't a ticker", "Yahoo's format"]),
-        ("VOD.L", ["outside the universe", ".AS"]),
-        ("eurusd=x", ["EURUSD=X is an exchange rate", "Give one stock"]),
+        ({"ticker": "NOPE"}, ["doesn't know NOPE", "Check the ticker"]),
+        ({"ticker": "AS ML"}, ["isn't a ticker", "Yahoo's format"]),
+        ({"ticker": "VOD.L"}, ["outside the universe", ".AS"]),
+        ({"ticker": "eurusd=x"}, ["EURUSD=X is an exchange rate", "Give one stock"]),
+        ({"ticker": "ASML.AS", "days": 0}, ["days", "1"]),
+        ({"ticker": "ASML.AS", "days": 31}, ["days", "30"]),
     ],
 )
-async def test_what_it_refuses(tmp_path: Path, ticker: str, said: list[str]) -> None:
-    # @AC8
-    arguments: dict[str, Any] = {"ticker": ticker}
+async def test_what_it_refuses(
+    tmp_path: Path, arguments: dict[str, Any], said: list[str]
+) -> None:  # @AC1 @AC8
 
     result = await call(cache_for(fake_provider(), tmp_path), arguments, "get_news")
 

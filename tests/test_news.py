@@ -22,8 +22,8 @@ def article(title: str, age: timedelta, summary: str | None = None) -> Article:
     return Article(title, summary, "Reuters", NOW - age, "https://example.com/a")
 
 
-def news(*articles: Article) -> StockNews:
-    return calculate_news(CompanyNews(ING[0], list(articles)), ING[1], NOW)
+def news(*articles: Article, back: int = 30) -> StockNews:
+    return calculate_news(CompanyNews(ING[0], list(articles)), ING[1], NOW, days=back)
 
 
 def days(count: float) -> timedelta:
@@ -238,3 +238,40 @@ def test_the_longest_items_still_fit() -> None:  # @AC3
     assert shown + left == 20
     # The others go first.
     assert result.other == []
+
+
+def test_days_sets_how_far_back_it_looks() -> None:  # @AC1
+    second = timedelta(seconds=1)
+    rest = [article(f"Item {n}", timedelta(hours=n)) for n in range(1, 8)]
+
+    result = news(
+        article("ING now", timedelta()),
+        article("ING at the start", days(7)),
+        article("ING before it", days(7) + second),
+        *rest,
+        back=7,
+    )
+
+    assert [i.title for i in result.about_company] == ["ING now", "ING at the start"]
+    assert result.window.start == NOW - days(7)
+    assert result.window.covers_from == NOW - days(7)
+    assert result.left_out.model_dump() == {"about_company": 0, "other": 2}
+    assert result.note is None
+
+
+@pytest.mark.parametrize(("back", "period"), [(7, "7 days"), (1, "day")])
+def test_the_note_names_the_days_looked_at(back: int, period: str) -> None:  # @AC1
+    result = news(article("ING before", days(10)), back=back)
+
+    assert result.note == (
+        f"Yahoo has no news for this stock in the last {period}. Its newest older "
+        "item is from 2026-10-19. That doesn't mean nothing happened."
+    )
+
+
+def test_a_list_that_doesnt_reach_back_7_days_says_so() -> None:  # @AC1
+    result = news(article("ING rises", days(2)), back=7)
+
+    assert result.window.covers_from == NOW - days(2)
+    assert result.note is not None
+    assert "goes back only to 2026-10-27 21:00 UTC" in result.note
