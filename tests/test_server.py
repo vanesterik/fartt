@@ -1290,6 +1290,13 @@ def test_the_instructions_say_a_chart_is_a_check_not_a_signal() -> None:
     assert "never a signal of its own" in sentence
 
 
+def test_the_instructions_say_a_recorded_call_can_be_drawn() -> None:
+    sentences = server_module.INSTRUCTIONS.split(". ")
+    assert any(
+        "With decision" in s and "as they stood at the call" in s for s in sentences
+    )
+
+
 def test_a_relative_assets_dir_is_relative_to_the_repository(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

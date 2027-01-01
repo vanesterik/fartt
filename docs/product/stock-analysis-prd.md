@@ -121,7 +121,7 @@ All of Euronext and the US exchanges. The screen's liquidity and market-cap filt
 | C | `score_decisions()` | Scores calls whose horizon has passed against realised prices |
 | C | `get_performance()` | Hit rate and excess return against the world index ETF, also per market regime and per source of the stock |
 | D | prompt `analyze_ticker` | The eight-step procedure for a ticker, or the screen's list to pick one from |
-| E | `render_chart(ticker, count)` | Candles, the SMA 20, 50 and 200, the support and resistance zones and volume as an image, also saved as `charts/<TICKER>.png` in the assets folder; a call's plan and RSI/MACD panels follow in epic E |
+| E | `render_chart(ticker, count, decision)` | Candles, the SMA 20, 50 and 200, the support and resistance zones and volume as an image, also saved as `charts/<TICKER>.png` in the assets folder; or a recorded call with its plan, fill and exit against the zones at the call, as `charts/<TICKER>-call-<id>.png`; RSI/MACD panels follow in epic E |
 | F | `get_market_regime()` | US and Europe: risk-on, caution or risk-off, from an index against its 200-day average and its volatility, and since when |
 | F | `get_sector_strength(ticker)` | The sectors of the stock's market ranked by their return against its index, with the stock beside its sector |
 | F | `get_macro_events(ticker)` | Rate decisions and US figures scheduled in a new order's entry window, from the operator's list |
