@@ -923,11 +923,25 @@ def test_sessions_after_the_last_candle_wait_while_the_ticker_cant_be_updated() 
 
 def test_a_trip_on_a_day_never_published_survives_an_outage() -> None:
     # @AC5
-    up = held_through(OLD_GAP)
-    outage = held_through(OLD_GAP, not_updated=frozenset({"ASML.AS"}))
+    # ASML.AS has no session that day; ADYEN.AS closes a third down on it only,
+    # so the day trips the switch only if ASML.AS can be valued on it.
+    fills = [
+        fill_line(id_, session=DAYS[-15], shares=10, value=6000.0) for id_ in (1, 2)
+    ]
+    candles = {
+        "ASML.AS": history([d for d in DAYS if d != OLD_GAP]),
+        "ADYEN.AS": history(closes={OLD_GAP: 400.0}),
+    }
+    calls = [call(1), call(2, ticker="ADYEN.AS")]
 
-    # The cache reaches 11 sessions past the gap, so it was asked for in time.
-    assert outage.carried == up.carried
+    up = portfolio(calls, fills=fills, candles=candles)
+    outage = portfolio(
+        calls, fills=fills, candles=candles, not_updated=frozenset({"ASML.AS"})
+    )
+
+    for result in (up, outage):
+        switch = result.kill_switch
+        assert (switch.tripped, switch.tripped_on) == (True, OLD_GAP)
 
 
 def test_a_dividend_on_a_day_never_published_waits_for_the_next_close() -> None:
