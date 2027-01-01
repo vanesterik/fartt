@@ -64,6 +64,7 @@ SignalName = Literal[
     "market_regime",
     "fundamentals",
     "earnings",
+    "news",
 ]
 # Derived, so the names the SDK validates against are the only list.
 SIGNALS: tuple[str, ...] = get_args(SignalName)

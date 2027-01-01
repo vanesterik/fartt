@@ -42,6 +42,7 @@ FUNDAMENTALS_TOOL = "get_fundamentals"
 PEERS_TOOL = "compare_peers"
 ESTIMATE_TOOL = "estimate_value"
 COMPANY_EVENTS_TOOL = "get_events"
+NEWS_TOOL = "get_news"
 SCREEN_TOOL = "screen"
 PROCEDURE_TOOL = "get_analysis_procedure"
 # Fixed, so returns in get_performance are comparable across calls; a plan's
@@ -206,6 +207,7 @@ TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
     # The growth a price assumes is context, not evidence.
     ESTIMATE_TOOL: (),
     COMPANY_EVENTS_TOOL: ("earnings",),
+    NEWS_TOOL: ("news",),
     "get_trend": ("trend",),
     "get_indicators": ("moving_averages", "rsi", "macd", "volume", "atr"),
     "get_support_resistance": ("support_resistance",),

@@ -181,6 +181,7 @@ def test_every_journal_signal_is_named_and_mapped_to_a_tool() -> None:
     assert mapped == set(SIGNALS)
     assert TOOL_SIGNALS["get_market_regime"] == ("market_regime",)
     assert TOOL_SIGNALS["get_sector_strength"] == ()
+    assert TOOL_SIGNALS["get_news"] == ("news",)
     for name in mapped:
         assert f"`{name}`" in PROMPT
 
