@@ -82,6 +82,17 @@ def apple_call(**changes: Any) -> DecisionDraft:
     return past_call(ticker="AAPL", currency="USD", exchange="XNYS", **changes)
 
 
+# When 10 and 11 newer sessions of Amsterdam have closed since END.
+TEN_LATER = datetime(2026, 10, 13, 21, 0, tzinfo=UTC)
+ELEVEN_LATER = datetime(2026, 10, 14, 21, 0, tzinfo=UTC)
+
+
+def without(missing: date, first: float = 100.0) -> History:
+    """Amsterdam's 70 sessions with their usual closes, but `missing`."""
+    stored = history(sessions("XAMS", 70), first=first)
+    return stored._replace(candles=[c for c in stored.candles if c.date != missing])
+
+
 def close_on(provider: FakeProvider, ticker: str, day: date) -> float:
     return next(c.close for c in provider.histories[ticker].candles if c.date == day)
 
@@ -300,6 +311,7 @@ async def test_another_tickers_outage_isnt_blamed(tmp_path: Path) -> None:
     cache = cache_for(provider, tmp_path)
     cache.update("IWDA.AS")
     provider.unreachable.add("IWDA.AS")
+    provider.now = datetime(2026, 10, 5, 21, 0, tzinfo=UTC)  # 4 sessions later
     seed(cache, apple_call())
 
     result = await score_decisions(cache)
@@ -312,8 +324,9 @@ async def test_another_tickers_outage_isnt_blamed(tmp_path: Path) -> None:
 @pytest.mark.anyio
 async def test_an_unpublished_candle_stays_open(tmp_path: Path) -> None:
     # @AC7
-    days = [day for day in sessions("XAMS", 70) if day != END]
-    cache = cache_for(fake(**{"ASML.AS": history(days)}), tmp_path)
+    provider = fake(**{"ASML.AS": without(END)})
+    provider.now = TEN_LATER
+    cache = cache_for(provider, tmp_path)
     seed(cache, past_call())
 
     result = await score_decisions(cache)
@@ -756,3 +769,83 @@ async def test_plans_are_listed_oldest_exit_first_and_capped(tmp_path: Path) -> 
     assert decision_id == 51
     assert "Showing the first 50 plans scored; 2 more were scored." in content["note"]
     assert len(plan_score_lines(cache)) == 52
+
+
+@pytest.mark.anyio
+async def test_a_call_is_scored_once_its_late_close_is_published(
+    tmp_path: Path,
+) -> None:
+    # @AC3
+    provider = fake(**{"ASML.AS": without(END)})
+    provider.now = TEN_LATER
+    cache = cache_for(provider, tmp_path)
+    seed(cache, past_call())
+    assert (await score_decisions(cache)).structured_content["scored"] == []
+
+    provider.histories["ASML.AS"] = history(sessions("XAMS", 70))
+    content = (await score_decisions(cache)).structured_content
+
+    (scored,) = content["scored"]
+    start, end = (close_on(provider, "ASML.AS", day) for day in (START, END))
+    assert scored["return"] == round(end / start - 1, 6)
+    assert content["note"] is None
+
+
+@pytest.mark.anyio
+async def test_a_close_never_published_scores_on_the_one_before_and_is_named(
+    tmp_path: Path,
+) -> None:
+    # @AC6 @AC7
+    provider = fake(**{"ASML.AS": without(END), "IWDA.AS": without(END, 50.0)})
+    provider.now = ELEVEN_LATER
+    cache = cache_for(provider, tmp_path)
+    seed(cache, past_call())
+
+    content = (await score_decisions(cache)).structured_content
+
+    (scored,) = content["scored"]
+    before = date(2026, 9, 28)
+    for ticker, field in (("ASML.AS", "return"), ("IWDA.AS", "benchmark_return")):
+        start, end = (close_on(provider, ticker, day) for day in (START, before))
+        assert scored[field] == round(end / start - 1, 6)
+    assert content["note"] == (
+        "Never published by the provider, so treated as days without trading "
+        "(the last close before them counts): ASML.AS 2026-09-29; IWDA.AS 2026-09-29."
+    )
+
+
+@pytest.mark.anyio
+async def test_an_old_missing_close_waits_while_the_provider_is_unreachable(
+    tmp_path: Path,
+) -> None:
+    # @AC4: it may have been published since the last answer.
+    provider = fake(**{"ASML.AS": without(END)})
+    provider.now = datetime(2026, 9, 30, 21, 0, tzinfo=UTC)
+    cache = cache_for(provider, tmp_path)
+    for ticker in ("ASML.AS", "IWDA.AS"):
+        cache.update(ticker)
+    provider.now, provider.reachable = ELEVEN_LATER, False
+    seed(cache, past_call())
+
+    content = (await score_decisions(cache)).structured_content
+
+    assert content["scored"] == []
+    assert content["not_scored"][0]["reason"] == (
+        "ASML.AS's close for 2026-09-29 isn't available yet "
+        "(the provider is unreachable)"
+    )
+
+
+@pytest.mark.anyio
+async def test_a_closed_plan_is_scored_past_an_unpublished_benchmark_close(
+    tmp_path: Path,
+) -> None:
+    # @AC6 @AC7
+    provider = fake(**{"IWDA.AS": without(date(2026, 9, 10), 50.0)})
+    cache = cache_for(provider, tmp_path)
+    closed_plan(cache)  # Out on 2026-09-10
+
+    content = (await score_decisions(cache)).structured_content
+
+    assert [plan["id"] for plan in content["plans_scored"]] == [1]
+    assert content["note"].endswith("IWDA.AS 2026-09-10.")

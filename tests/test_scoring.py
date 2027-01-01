@@ -5,7 +5,7 @@ import pytest
 
 from fartt.data import Candle, Dividend
 from fartt.journal import BenchmarkClose, Decision
-from fartt.scoring import Unscorable, score_call, score_plan
+from fartt.scoring import Unscorable, closes_carried, score_call, score_plan
 from tests.fakes import buy_plan, decision_draft, exit_line, fill_line, stock_candle
 
 START = date(2026, 9, 1)
@@ -428,3 +428,70 @@ def test_a_missing_benchmark_close_is_unscorable() -> None:
 
     assert raised.value.ticker == "IWDA.AS"
     assert str(raised.value) == "IWDA.AS's close for 2026-11-02 isn't available yet"
+
+
+BEFORE_END = date(2026, 9, 28)
+AFTER_END = date(2026, 9, 30)
+
+
+def without(day: date, series: list[Candle]) -> list[Candle]:
+    return [c for c in series if c.date != day]
+
+
+def test_an_end_never_published_scores_on_the_last_close_before_it() -> None:
+    # @AC6
+    stock = candles({START: 100.0, BEFORE_END: 108.0})
+    iwda = candles({START: 50.0, BEFORE_END: 51.0})
+
+    score = score_call(
+        decision(), stock, [], iwda, None, SCORED_AT, AFTER_END, AFTER_END
+    )
+
+    assert (score.end.session, score.end.close) == (END, 108.0)
+    assert (score.benchmark.end.session, score.benchmark.end.close) == (END, 51.0)
+    assert (score.return_, score.benchmark.return_) == (0.08, 0.02)
+    assert closes_carried(stock, score.start, score.end) == [END]
+    assert closes_carried(iwda, score.benchmark.start, score.benchmark.end) == [END]
+
+
+def test_a_start_never_published_scores_from_the_last_close_before_it() -> None:
+    # @AC6
+    stock = candles({date(2026, 8, 31): 99.0, END: 110.0})
+
+    score = score_call(decision(), stock, [], IWDA, None, SCORED_AT, AFTER_END)
+
+    assert (score.start.session, score.start.close) == (START, 99.0)
+    assert closes_carried(stock, score.start, score.end) == [START]
+
+
+@pytest.mark.parametrize("ticker", ["ASML.AS", "IWDA.AS"])
+def test_an_end_still_awaited_is_not_scored(ticker: str) -> None:
+    # @AC4
+    stock = without(END, STOCK) if ticker == "ASML.AS" else STOCK
+    iwda = without(END, IWDA) if ticker == "IWDA.AS" else IWDA
+
+    with pytest.raises(Unscorable) as raised:
+        score_call(decision(), stock, [], iwda, None, SCORED_AT, END, END)
+
+    assert str(raised.value) == f"{ticker}'s close for 2026-09-29 isn't available yet"
+
+
+def test_a_dividend_on_an_unpublished_end_is_in_the_close_before_it() -> None:
+    # @AC6
+    stock = candles({START: 100.0, BEFORE_END: 108.0})
+    dividends = [Dividend(BEFORE_END, 1.0), Dividend(END, 2.0)]
+
+    score = score_call(decision(), stock, dividends, IWDA, None, SCORED_AT, AFTER_END)
+
+    assert score.dividends == 1.0
+
+
+def test_a_plan_is_scored_on_the_benchmarks_last_close_before() -> None:
+    # @AC6
+    iwda = candles({date(2026, 10, 29): 100.0, date(2026, 10, 30): 101.0})
+    fill, exit = fill_line(1), exit_line(1)  # Out on 2026-11-02
+
+    score = score_plan(planned(), fill, exit, iwda, SCORED_AT, date(2026, 11, 3))
+
+    assert score.benchmark.end.session == date(2026, 11, 2)
+    assert score.benchmark.return_ == 0.01

@@ -88,6 +88,7 @@ from fartt.journal import (
     Expiry,
     Fill,
     Journal,
+    Leg,
     Positions,
     Score,
     Signal,
@@ -172,7 +173,13 @@ from fartt.risk_config import (
     RiskConfig,
     load_risk_config,
 )
-from fartt.scoring import RATE_DECIMALS, Unscorable, score_call, score_plan
+from fartt.scoring import (
+    RATE_DECIMALS,
+    Unscorable,
+    closes_carried,
+    score_call,
+    score_plan,
+)
 from fartt.screen import MAX_STOCKS, MarketScreen, calculate_screen
 from fartt.screen_config import (
     SCREEN_FILE,
@@ -901,7 +908,10 @@ class ScoreResult(BaseModel):
     )
     note: str | None = Field(
         default=None,
-        description="Why nothing was scored, or what the lists leave out, if anything.",
+        description=(
+            "Why nothing was scored, what the lists leave out, or which "
+            "sessions were never published, if anything."
+        ),
     )
 
 
@@ -1349,6 +1359,7 @@ def _journal_unreadable(tool: str, path: Path, error: Exception) -> ToolError:
 def _score_note(
     due: int,
     running: int,
+    skipped: Mapping[str, Collection[date]],
     more_scored: int,
     more_not_scored: int,
     more_plans_scored: int = 0,
@@ -1383,6 +1394,9 @@ def _score_note(
             f"Showing the first {MAX_SCORED} plans not scored; "
             f"{more_plans_not_scored} more {plans} scored."
         )
+    unpublished = never_published_note(skipped)
+    if unpublished:
+        notes.append(unpublished)
     return " ".join(notes) or None
 
 
@@ -4332,7 +4346,10 @@ def build_server(
         trade: its P&L after both legs' costs (dividends included) over the
         fill's value plus the buy's costs, against IWDA.AS from its close
         before the fill session to the exit session; a hit closed at its
-        target, and realised R is the P&L over the plan's risk. A score is
+        target, and realised R is the P&L over the plan's risk. A close the
+        provider still hasn't published once more than 10 newer sessions have
+        closed is replaced by the last close before it, and the note names it.
+        A score is
         stored once; calls and plans that can't be scored yet stay open with
         the reason, for a later run.
         """
@@ -4372,6 +4389,13 @@ def build_server(
         scored: list[ScoredCall] = []
         not_scored: list[NotScoredCall] = []
         raced = 0
+        skipped: dict[str, set[date]] = {}
+
+        def note_carried(ticker: str, *legs: Leg) -> None:
+            skipped.setdefault(ticker, set()).update(
+                closes_carried(candles(ticker), *legs)
+            )
+
         for decision in due:
             pair = fx_pair(decision.currency)
             tickers = [decision.ticker, BENCHMARK] + ([pair] if pair else [])
@@ -4385,12 +4409,16 @@ def build_server(
                         candles(BENCHMARK),
                         candles(pair) if pair else None,
                         cache.clock().replace(microsecond=0),
+                        reader.awaited_from(decision.ticker, unreachable),
+                        reader.awaited_from(BENCHMARK, unreachable),
                     )
                 except Unscorable as error:
                     reason = str(error)
                     if error.ticker in unreachable:
                         reason += " (the provider is unreachable)"
                 else:
+                    note_carried(decision.ticker, score.start, score.end)
+                    note_carried(BENCHMARK, score.benchmark.start, score.benchmark.end)
                     try:
                         stored = journal.append_score(score)
                     except CACHE_ERRORS as error:
@@ -4445,12 +4473,16 @@ def build_server(
                         exit,
                         candles(BENCHMARK),
                         cache.clock().replace(microsecond=0),
+                        reader.awaited_from(BENCHMARK, unreachable),
                     )
                 except Unscorable as error:
                     reason = str(error)
                     if error.ticker in unreachable:
                         reason += " (the provider is unreachable)"
                 else:
+                    note_carried(
+                        BENCHMARK, plan_score.benchmark.start, plan_score.benchmark.end
+                    )
                     try:
                         stored_plan = journal.append_plan_score(plan_score)
                     except CACHE_ERRORS as error:
@@ -4506,6 +4538,7 @@ def build_server(
             note=_score_note(
                 len(due),
                 running,
+                skipped,
                 max(len(scored) - MAX_SCORED, 0),
                 max(len(not_scored) - MAX_SCORED, 0),
                 max(len(plans_scored) - MAX_SCORED, 0),
