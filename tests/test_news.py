@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from fartt.data import Article, CompanyNews
-from fartt.news import StockNews, calculate_news, names_company
+from fartt.news import StockNews, calculate_news, is_about_company, names_company
 
 NOW = datetime(2026, 10, 29, 21, 0, tzinfo=UTC)
 ING = ("ING Groep N.V.", "INGA.AS")
@@ -323,3 +323,47 @@ def test_each_item_says_whether_it_is_new() -> None:  # @AC2
 
     assert [i.is_new for i in result.about_company] == [True, False]
     assert [i.is_new for i in result.other] == [True, False]
+
+
+START_OF_TEXT = "Progress on share buyback programme Amsterdam, 27 October 2026 ING "
+
+
+@pytest.mark.parametrize(
+    ("headline", "text", "about"),
+    [
+        ("ING appoints a new CFO", None, True),
+        ("Progress on share buyback programme", START_OF_TEXT + "bought", True),
+        ("A partner wins a contract from ING", "A partner said", True),
+        ("Sanoma signs a credit facility", "Sanoma signed with six banks", False),
+        ("A credit facility", None, False),
+        # Only the first 160 characters count, in whole words.
+        ("A credit facility", "x" * 156 + " ING arranged it", True),
+        ("A credit facility", "x" * 157 + " ING arranged it", False),
+        ("A credit facility", "x" * 156 + " INGENIOUS arranged it", False),
+        ("A credit facility", "ING" + "x" * 200, False),
+    ],
+)
+def test_a_release_about_the_company(
+    headline: str, text: str | None, about: bool
+) -> None:  # @AC2
+    assert is_about_company(article(headline, days(1), text), *ING) is about
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Market Size, Share",
+        "Market Forecast to Grow",
+        "Market Report 2026",
+        "Market to Reach USD 5 Billion",
+        "MARKET TO GROW",
+        "Market - Global Forecast 2026-2032",
+        "Global Strategic Business Report",
+        "Profiling ING and others",
+        "Featuring Analysis of ING",
+    ],
+)
+def test_a_market_research_advert_isnt_about_the_company(words: str) -> None:  # @AC3
+    advert = article(f"Payments {words}: ING", days(1), "ING leads the market")
+
+    assert not is_about_company(advert, *ING)
