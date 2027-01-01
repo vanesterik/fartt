@@ -1,7 +1,7 @@
 import os
 import sys
 import textwrap
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -93,6 +93,7 @@ from fartt.journal import (
     Signal,
     Source,
 )
+from fartt.late_sessions import awaited_from, never_published_note
 from fartt.macro_events import MacroEvents, calculate_macro_events, without_events
 from fartt.market_config import (
     MARKET_FILE,
@@ -1016,7 +1017,10 @@ class SettleResult(BaseModel):
     )
     note: str | None = Field(
         default=None,
-        description="Why there was nothing to settle, or what the lists leave out.",
+        description=(
+            "Why there was nothing to settle, what the lists leave out, or "
+            "which sessions were never published and passed over."
+        ),
     )
 
 
@@ -1383,7 +1387,11 @@ def _score_note(
 
 
 def _settle_note(
-    plans: int, closed: int, expired: int, cut: Mapping[str, int]
+    plans: int,
+    closed: int,
+    expired: int,
+    cut: Mapping[str, int],
+    skipped: Mapping[str, Collection[date]],
 ) -> str | None:
     notes: list[str] = []
     if not plans:
@@ -1398,6 +1406,9 @@ def _settle_note(
         for name, more in cut.items()
         if more
     )
+    unpublished = never_published_note(skipped)
+    if unpublished:
+        notes.append(unpublished)
     return " ".join(notes) or None
 
 
@@ -1568,6 +1579,15 @@ class _CachedReader:
     def splits(self, ticker: str) -> list[Split]:
         return self._events(ticker)[1]
 
+    def awaited_from(self, ticker: str, not_updated: AbstractSet[str]) -> date:
+        """`late_sessions.awaited_from` for `ticker`, by the cache's clock."""
+        return awaited_from(
+            calendar_for(ticker),
+            self.candles(ticker),
+            self.cache.newest_closed_session(ticker),
+            ticker not in not_updated,
+        )
+
     def forget(self, ticker: str) -> None:
         """Read `ticker` again next time: it was fetched after it was read."""
         self.read.pop(ticker, None)
@@ -1586,6 +1606,7 @@ class Settlement(NamedTuple):
     result: SettleResult
     not_updated: set[str]  # Tickers whose cache couldn't be brought up to date
     reader: _CachedReader  # Each ticker's cached data, read once
+    skipped: dict[str, set[date]]  # Sessions never published, passed over
 
 
 def _settle(
@@ -1622,6 +1643,7 @@ def _settle(
     still_open: list[OpenPosition] = []
     waiting: list[WaitingOrder] = []
     not_settled: list[NotSettled] = []
+    skipped: dict[str, set[date]] = {}
 
     def store[L: (Fill, Expiry, Exit)](
         append: Callable[[L], L | None], line: L
@@ -1657,7 +1679,10 @@ def _settle(
                 risk_config.costs,
                 newest_closed_session(decision.exchange, now),
                 settled_at,
+                reader.awaited_from(decision.ticker, unreachable),
             )
+            if result.skipped:
+                skipped.setdefault(decision.ticker, set()).update(result.skipped)
             blocked = result.blocked
             if result.fill is not None:
                 fill = result.fill
@@ -1747,9 +1772,10 @@ def _settle(
             len(exits) + len(closed),
             len(expiries) + len(expired),
             {name: max(len(items) - MAX_SCORED, 0) for name, items in lists.items()},
+            skipped,
         ),
     )
-    return Settlement(result, unreachable | set(unlisted), reader)
+    return Settlement(result, unreachable | set(unlisted), reader, skipped)
 
 
 def _portfolio(
@@ -4507,7 +4533,9 @@ def build_server(
         above; a session reaching both counts as the stop), or at the close
         of the call's horizon_ends. Each leg pays its costs and converts at
         its own session's EUR rate, so a US leg settles the day after its
-        session. After a stock split a running plan goes on, split-adjusted; a
+        session. A session the provider still hasn't published once more than 10
+        newer ones have closed counts as a day without trading, and the note
+        names it; until then the plan waits. After a stock split a running plan goes on, split-adjusted; a
         recorded fill or exit keeps the prices of its own session. A fill,
         expiry or exit is stored once; a plan that can't advance yet is listed
         with the reason, for a later run.

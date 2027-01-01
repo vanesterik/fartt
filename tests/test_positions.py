@@ -1,4 +1,5 @@
 import math
+from collections.abc import Collection
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -84,21 +85,26 @@ def settle(
     splits: list[Split] | None = None,
     rates: list[Candle] | None = None,
     count: int = 25,
+    missing: Collection[int] = (),
+    awaited: date = date.min,
     **changes: Any,
 ) -> Settled:
     call = decision(trade_plan, **changes)
     assert call.plan is not None
+    gone = {day(n, call.exchange) for n in missing}
+    cached = candles(sessions, count, call.exchange)
     return settle_plan(
         call,
         call.plan,
         fill,
-        candles(sessions, count, call.exchange),
+        [c for c in cached if c.date not in gone],
         dividends or [],
         splits or [],
         rates,
         COSTS,
         newest or day(25, call.exchange),
         SETTLED_AT,
+        awaited,
     )
 
 
@@ -773,3 +779,93 @@ def test_position_state(fill: bool, expiry: bool, exit: bool, state: str) -> Non
         )
         == state
     )
+
+
+FILLS_ON_2 = {2: (101.0, 102.0, 99.5, 101.0)}
+
+
+def test_a_missing_session_still_awaited_blocks_the_plan() -> None:
+    # @AC4
+    settled = settle(sessions=FILLS_ON_2, missing=[4], awaited=day(4))
+
+    assert settled.fill is not None
+    assert settled.exit is None
+    assert settled.blocked == Blocked(
+        "TEST.AS", f"TEST.AS's candle for {day(4).isoformat()} isn't available yet"
+    )
+    assert settled.skipped == ()
+
+
+def test_a_session_never_published_is_passed_over() -> None:
+    # @AC5
+    sessions = {**FILLS_ON_2, 5: (96.0, 97.0, 94.0, 96.0)}
+
+    settled = settle(sessions=sessions, missing=[1, 4], awaited=day(5))
+
+    assert settled.fill is not None and settled.fill.session == day(2)
+    assert settled.exit is not None
+    assert (settled.exit.session, settled.exit.reason) == (day(5), "stop")
+    assert settled.blocked is None
+    assert settled.skipped == (day(1), day(4))
+
+
+def test_an_order_whose_last_day_was_never_published_expires() -> None:
+    # @AC5
+    settled = settle(missing=[5], awaited=day(6))
+
+    assert settled.fill is None
+    assert settled.expiry is not None and settled.expiry.session == day(5)
+    assert settled.skipped == (day(5),)
+
+
+def test_a_horizon_never_published_closes_at_the_last_close_before_it() -> None:
+    # @AC5
+    sessions = {**FILLS_ON_2, 18: (102.0, 107.0, 101.0, 106.0)}
+
+    settled = settle(sessions=sessions, missing=[19, 20], awaited=day(21))
+
+    assert settled.exit is not None
+    assert (settled.exit.session, settled.exit.reason) == (HORIZON_ENDS, "horizon")
+    assert (settled.exit.price, settled.exit.at_open) == (106.0, False)
+    assert settled.skipped == (day(19), day(20))
+
+
+def test_a_horizon_never_published_still_awaited_keeps_the_position_open() -> None:
+    # @AC4
+    settled = settle(sessions=FILLS_ON_2, missing=[20], awaited=HORIZON_ENDS)
+
+    assert settled.exit is None
+    assert settled.blocked is not None
+
+
+def test_a_dividend_on_an_unpublished_horizon_is_in_the_close_before_it() -> None:
+    # @AC5
+    dividends = [Dividend(day(10), 1.0), Dividend(HORIZON_ENDS, 2.0)]
+
+    settled = settle(
+        sessions=FILLS_ON_2, missing=[20], awaited=day(21), dividends=dividends
+    )
+
+    assert settled.fill is not None and settled.exit is not None
+    assert settled.exit.dividends == settled.fill.shares * 1.0
+
+
+def test_a_split_on_an_unpublished_horizon_leaves_the_result_alone() -> None:
+    # @AC5
+    whole = settle(sessions=FILLS_ON_2, missing=[20], awaited=day(21)).exit
+    halves = [
+        Candle(c.date, *(price / 2 for price in c[1:5]), c.volume)
+        for c in candles(FILLS_ON_2)
+        if c.date != HORIZON_ENDS
+    ]
+    call = decision()
+    assert call.plan is not None
+
+    split = settle_plan(
+        call, call.plan, None, halves, [], [Split(HORIZON_ENDS, 2.0)], None, COSTS,
+        day(25), SETTLED_AT, day(21),
+    ).exit  # fmt: skip
+
+    assert whole is not None and split is not None
+    assert split.price == whole.price / 2
+    assert split.pnl == whole.pnl

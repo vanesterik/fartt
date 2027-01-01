@@ -25,6 +25,12 @@ prices are divided by the splits after `based_on` up to the session and its
 shares multiplied by them; part of a share is kept. A fill or exit so holds
 the price and shares that traded on its day, and no later split changes it.
 
+A session still missing from the cache stops the walk while it may yet be
+published. One before `awaited` never will be and is passed over as a day
+without trading: an order whose last day it was expires, and a position whose
+horizon ends on it closes at the last close before it, with the dividends up
+to that close (an ex-dividend date after it is still in its price).
+
 Each leg costs what `trade_plan.leg_costs` says on its actual value and is
 converted to EUR at its own session's rate, by scoring's rules. Dividends
 going ex after the fill session up to and including the exit session are
@@ -47,6 +53,7 @@ from fartt.data import (
 )
 from fartt.fundamentals import split_factor
 from fartt.journal import Decision, Exit, ExitReason, Expiry, Fill
+from fartt.late_sessions import last_before
 from fartt.risk_config import Costs
 from fartt.scoring import PRICE_DECIMALS, Unscorable, rate_on
 from fartt.trade_plan import CENTS, TradePlan, leg_costs
@@ -84,6 +91,7 @@ class Settled(NamedTuple):
     expiry: Expiry | None
     exit: Exit | None
     blocked: Blocked | None
+    skipped: tuple[date, ...] = ()  # Never published: passed as no trading
 
 
 def position_state(
@@ -184,6 +192,7 @@ def settle_plan(
     costs: Costs,
     newest: date,
     settled_at: datetime,
+    awaited: date = date.min,
 ) -> Settled:
     """
     Walk `plan` session by session, from its window's first session or the
@@ -191,7 +200,8 @@ def settle_plan(
     session) or the call's `horizon_ends`. Returns the fill, expiry or exit
     the cached sessions settle (a fill only when it's new), and why the walk
     stopped short, if it did: a candle or rate not cached. `rates` is the
-    `fx_pair`'s candles, `None` for EUR.
+    `fx_pair`'s candles, `None` for EUR. A session missing before `awaited`
+    (`late_sessions.awaited_from`) is passed over and listed in `skipped`.
 
     """
     ticker, exchange = decision.ticker, decision.exchange
@@ -212,9 +222,13 @@ def settle_plan(
 
     by_day = {candle.date: candle for candle in candles}
     new_fill: Fill | None = None
+    skipped: list[date] = []
     while day <= last:
         candle = by_day.get(day)
-        if candle is None:
+        # What a position closes at when its horizon's session never comes.
+        before = last_before(candles, day) if candle is None else None
+        closing = fill is not None and day == decision.horizon_ends
+        if candle is None and (day >= awaited or (closing and before is None)):
             return Settled(
                 new_fill,
                 None,
@@ -223,17 +237,27 @@ def settle_plan(
                     ticker,
                     f"{ticker}'s candle for {day.isoformat()} isn't available yet",
                 ),
+                tuple(skipped),
             )
-        candle = _as_traded(candle, splits)
+        if candle is None:
+            skipped.append(day)
+        else:
+            candle = _as_traded(candle, splits)
         levels = plan_levels(plan, splits, day)
         if fill is None:
-            if candle.low <= levels.entry:
+            if candle is not None and candle.low <= levels.entry:
                 at_open = candle.open <= levels.entry
                 price = candle.open if at_open else levels.entry
                 try:
                     fill_rate = rate(day)
                 except Unscorable as error:
-                    return Settled(None, None, None, Blocked(error.ticker, str(error)))
+                    return Settled(
+                        None,
+                        None,
+                        None,
+                        Blocked(error.ticker, str(error)),
+                        tuple(skipped),
+                    )
                 value, eur = values(price, levels.shares, fill_rate)
                 fill = new_fill = Fill(
                     decision_id=decision.id,
@@ -252,16 +276,29 @@ def settle_plan(
                 expiry = Expiry(
                     decision_id=decision.id, settled_at=settled_at, session=day
                 )
-                return Settled(None, expiry, None, None)
+                return Settled(None, expiry, None, None, tuple(skipped))
         if fill is not None:
-            rule = _exit_rule(candle, levels, fill, decision.horizon_ends)
+            ex_until = day
+            if candle is not None:
+                rule = _exit_rule(candle, levels, fill, decision.horizon_ends)
+            elif before is not None and day == decision.horizon_ends:
+                # No trading: the last close before it, in that day's prices.
+                ex_until = before.date
+                close = _as_traded(before._replace(date=day), splits).close
+                rule = ("horizon", close, False)
+            else:
+                rule = None
             if rule is not None:
                 reason, price, at_open = rule
                 try:
                     exit_rate = rate(day)
                 except Unscorable as error:
                     return Settled(
-                        new_fill, None, None, Blocked(error.ticker, str(error))
+                        new_fill,
+                        None,
+                        None,
+                        Blocked(error.ticker, str(error)),
+                        tuple(skipped),
                     )
                 shares = fill.shares * _factor(splits, fill.session, day)
                 value, eur = values(price, shares, exit_rate)
@@ -270,7 +307,9 @@ def settle_plan(
                 )
                 # Dividends are cached on today's scale, as the candles are.
                 paid = _price(
-                    sum(d.amount for d in dividends if fill.session < d.date <= day)
+                    sum(
+                        d.amount for d in dividends if fill.session < d.date <= ex_until
+                    )
                     * split_factor(splits, day)
                 )
                 income = round(shares * paid / (exit_rate or 1.0), CENTS)
@@ -292,6 +331,6 @@ def settle_plan(
                         eur - fill.value + income - fill.costs.total - sell.total, CENTS
                     ),
                 )
-                return Settled(new_fill, None, exit, None)
+                return Settled(new_fill, None, exit, None, tuple(skipped))
         day = session_after(exchange, day, 1)
-    return Settled(new_fill, None, None, None)
+    return Settled(new_fill, None, None, None, tuple(skipped))

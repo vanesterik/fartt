@@ -596,3 +596,89 @@ async def test_positions_read_the_same_after_a_restart(tmp_path: Path) -> None:
     after_restart = await call(restarted, {}, "get_decisions")
 
     assert after_restart.structured_content == before.structured_content
+
+
+def without(provider: FakeProvider, *missing: date) -> History:
+    stored = provider.histories["ASML.AS"]
+    return stored._replace(candles=[c for c in stored.candles if c.date not in missing])
+
+
+NEVER_PUBLISHED = (
+    "Never published by the provider, so treated as days without trading "
+    "(the last close before them counts): "
+)
+
+
+@pytest.mark.anyio
+async def test_a_position_is_settled_on_a_late_session(tmp_path: Path) -> None:
+    # @AC3
+    gap = after(B, 4)  # 10 newer sessions have closed
+    provider = fake(
+        {
+            after(B, 2): (101.0, 102.0, 99.5, 101.0),
+            gap: (96.0, 97.0, 94.0, 96.0),
+        }
+    )
+    complete = provider.histories["ASML.AS"]
+    provider.histories["ASML.AS"] = without(provider, gap)
+    cache = cache_for(provider, tmp_path)
+    seed(cache, planned_call(B))
+    waiting = (await settle_positions(cache)).structured_content
+    assert len(waiting["not_settled"]) == 1
+    assert waiting["note"] is None
+
+    provider.histories["ASML.AS"] = complete
+    content = (await settle_positions(cache)).structured_content
+
+    (closed,) = content["closed"]
+    assert (closed["session"], closed["reason"]) == (gap.isoformat(), "stop")
+    assert content["not_settled"] == []
+
+
+@pytest.mark.anyio
+async def test_a_session_never_published_is_passed_over_and_named(
+    tmp_path: Path,
+) -> None:
+    # @AC5 @AC7
+    gap = after(B, 3)  # 11 newer sessions have closed
+    provider = fake({after(B, 2): (101.0, 102.0, 99.5, 101.0)})
+    provider.histories["ASML.AS"] = without(provider, gap)
+    cache = cache_for(provider, tmp_path)
+    seed(cache, planned_call(B))
+
+    content = (await settle_positions(cache)).structured_content
+
+    assert [position["id"] for position in content["open"]] == [1]
+    assert content["not_settled"] == []
+    assert content["note"] == f"{NEVER_PUBLISHED}ASML.AS {gap.isoformat()}."
+
+
+@pytest.mark.anyio
+async def test_old_sessions_not_asked_for_yet_are_never_passed_over(
+    tmp_path: Path,
+) -> None:
+    # @AC4: unreachable, or an empty answer, since the plan was made.
+    provider = fake()
+    now = provider.now
+    provider.now = datetime.combine(B, time(21, 0), UTC)
+    cache = cache_for(provider, tmp_path)
+    cache.update("ASML.AS")
+    seed(cache, planned_call(B))
+    provider.now = now
+    complete = provider.histories["ASML.AS"]
+
+    provider.reachable = False
+    unreachable = (await settle_positions(cache)).structured_content
+    provider.reachable = True
+    provider.histories["ASML.AS"] = History([], [], [])
+    empty = (await settle_positions(cache)).structured_content
+
+    for content in (unreachable, empty):
+        assert content["not_settled"][0]["reason"].endswith(
+            "isn't available yet (the provider is unreachable)"
+        )
+        assert content["note"] is None
+    assert lines(cache, "expiry") == []
+
+    provider.histories["ASML.AS"] = complete
+    assert len((await settle_positions(cache)).structured_content["expired"]) == 1
