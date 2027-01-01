@@ -762,6 +762,19 @@ def test_a_fill_on_the_split_session_is_shown_as_recorded() -> None:
     assert (held.shares, held.entry, held.stop, held.target) == (20, 60.0, 58.0, 68.0)
 
 
+def test_a_waiting_plan_is_shown_in_todays_prices_after_a_split() -> None:
+    # @AC6
+    (before,) = portfolio([call(1)]).waiting
+
+    (listed,) = portfolio(
+        [call(1)], splits={"ASML.AS": [Split(date(2026, 11, 3), 1.5)]}
+    ).waiting
+
+    assert (listed.entry, listed.stop, listed.target) == (400.0, 386.6667, 453.3333)
+    assert listed.shares == before.shares * 1.5
+    assert listed.reserved == before.reserved
+
+
 def closed_big(exit_day: date) -> Exit:
     """BIG sold at its fill price on `exit_day`."""
     return exit_line(1, session=exit_day, price=600.0, value=6000.0, pnl=-7.2)
