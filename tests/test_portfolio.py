@@ -875,3 +875,65 @@ def test_an_unknown_switch_refuses_a_plan() -> None:
     assert "no prices are cached for ASML.AS" in message
     assert "record nothing for a buy and say why in the report" in message
     assert "task reset-kill-switch -- --accept-unknown" in message
+
+
+# 11 sessions of Amsterdam before 2026-11-05 and 10 before it.
+OLD_GAP, AWAITED_GAP = DAYS[-12], DAYS[-11]
+
+
+def held_through(gap: date, **changes: Any) -> Portfolio:
+    """A position from before `gap`, whose session isn't cached; 700 the day before."""
+    before = DAYS[DAYS.index(gap) - 1]
+    fill = fill_line(1, session=DAYS[-15])
+    closes = {before: 700.0}
+    candles = {"ASML.AS": history([d for d in DAYS if d != gap], closes)}
+    return portfolio([call(1)], fills=[fill], candles=candles, **changes)
+
+
+def test_a_day_never_published_is_valued_at_the_last_close_before_it() -> None:
+    # @AC5
+    result = held_through(OLD_GAP)
+
+    assert result.skipped_days == 0
+    assert result.carried == {"ASML.AS": [OLD_GAP]}
+
+
+def test_a_day_still_awaited_is_skipped() -> None:
+    # @AC4
+    result = held_through(AWAITED_GAP)
+
+    assert result.skipped_days == 1
+    assert result.carried == {}
+
+
+def test_sessions_after_the_last_candle_wait_while_the_ticker_cant_be_updated() -> None:
+    # @AC4
+    candles = {"ASML.AS": history(DAYS[:-13])}
+    fill = fill_line(1, session=DAYS[-15])
+
+    reached = portfolio([call(1)], fills=[fill], candles=candles)
+    outage = portfolio(
+        [call(1)], fills=[fill], candles=candles, not_updated=frozenset({"ASML.AS"})
+    )
+
+    assert reached.carried == {"ASML.AS": [DAYS[-13], DAYS[-12]]}
+    assert reached.skipped_days == 11
+    assert (outage.carried, outage.skipped_days) == ({}, 13)
+
+
+def test_a_trip_on_a_day_never_published_survives_an_outage() -> None:
+    # @AC5
+    up = held_through(OLD_GAP)
+    outage = held_through(OLD_GAP, not_updated=frozenset({"ASML.AS"}))
+
+    # The cache reaches 11 sessions past the gap, so it was asked for in time.
+    assert outage.carried == up.carried
+
+
+def test_a_dividend_on_a_day_never_published_waits_for_the_next_close() -> None:
+    # @AC5
+    plain = held_through(OLD_GAP)
+    paying = held_through(OLD_GAP, dividends={"ASML.AS": [Dividend(OLD_GAP, 50.0)]})
+
+    # The peak is the close of 700 before the gap, which still holds the dividend.
+    assert paying.totals.peak == plain.totals.peak
