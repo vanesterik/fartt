@@ -720,3 +720,42 @@ def test_a_real_fall_on_a_split_stock_still_trips_the_switch(currency: str) -> N
 
     assert (switch.tripped, switch.tripped_on) == (True, date(2026, 11, 5))
     assert switch == unsplit.kill_switch
+
+
+def test_an_open_position_is_shown_in_todays_prices_after_a_split() -> None:
+    # @AC3
+    (before,) = held_in("EUR").open
+
+    (held,) = held_in("EUR", 10.0, TEN_FOR_ONE).open
+
+    assert (held.shares, held.entry, held.stop, held.target) == (100, 60.0, 58.0, 68.0)
+    assert held.last_close == 61.0
+    assert held.to_stop == round((61.0 - 58.0) / 61.0, 4) == before.to_stop
+    assert held.to_target == round((68.0 - 61.0) / 61.0, 4) == before.to_target
+    assert held.to_stop_atr == pytest.approx(before.to_stop_atr, abs=0.001)
+    assert held.to_target_atr == pytest.approx(before.to_target_atr, abs=0.001)
+
+
+def test_part_of_a_share_after_a_split_is_shown() -> None:
+    # @AC3 @AC5
+    result = portfolio(
+        [call(1)], fills=[fill_line(1, shares=5, value=3000.0)],
+        candles={"ASML.AS": rescaled(history(), 1.5)},
+        splits={"ASML.AS": [Split(date(2026, 11, 3), 1.5)]},
+    )  # fmt: skip
+
+    (held,) = result.open
+    assert (held.shares, held.entry) == (7.5, 400.0)
+    assert (held.stop, held.target) == (386.6667, 453.3333)
+
+
+def test_a_fill_on_the_split_session_is_shown_as_recorded() -> None:
+    # Only the plan's stop and target are from before the split.
+    result = portfolio(
+        [call(1)], fills=[fill_line(1, price=60.0, shares=20)],
+        candles={"ASML.AS": rescaled(history(), 10.0)},
+        splits={"ASML.AS": [Split(date(2026, 10, 30), 10.0)]},
+    )  # fmt: skip
+
+    (held,) = result.open
+    assert (held.shares, held.entry, held.stop, held.target) == (20, 60.0, 58.0, 68.0)
