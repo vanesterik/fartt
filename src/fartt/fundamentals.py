@@ -197,6 +197,22 @@ def rate_pairs(reporting: str | None, listing: str) -> list[str]:
     return [p for p in (fx_pair(listing), fx_pair(reporting)) if p is not None]
 
 
+def listed_shares(data: Fundamentals) -> float | None:
+    """The number of shares behind the market value, as fetched."""
+    if data.market_value is None or data.price is None:
+        return None
+    return data.market_value / data.price
+
+
+def split_factor(splits: Sequence[Split], fetched_on: date) -> float:
+    """What the splits after the fetch multiply a number of shares by."""
+    factor = 1.0
+    for split in splits:
+        if split.date > fetched_on:
+            factor *= split.ratio
+    return factor
+
+
 def calculate_fundamentals(
     data: Fundamentals,
     fetched_on: date,
@@ -660,15 +676,12 @@ def _market_value(
     splits: Sequence[Split],
     rates: Mapping[str, Sequence[Candle]],
 ) -> _Rates:
-    if data.market_value is None or data.price is None:
+    shares = listed_shares(data)
+    if shares is None:
         return _Rates(_Value(None, NOT_REPORTED), None, None)
     if data.currency is None:
         return _Rates(_Value(None, UNKNOWN_CURRENCY), None, None)
-    shares = data.market_value / data.price
-    for split in splits:
-        if split.date > fetched_on:
-            shares *= split.ratio
-    value = shares * close.close
+    value = shares * split_factor(splits, fetched_on) * close.close
 
     used: list[date] = []
     warnings: list[str] = []
