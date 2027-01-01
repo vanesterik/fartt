@@ -1,5 +1,6 @@
 import json
 import shutil
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -11,9 +12,25 @@ from fartt.risk_config import RISK_FILE
 from fartt.server import build_server
 from fartt.server import server as server_module
 from fartt.stock_cache import StockCache
-from tests.fakes import MARKET_CONFIG, RISK_CONFIG, SCREEN_CONFIG, FakeProvider
+from tests.fakes import (
+    MARKET_CONFIG,
+    RISK_CONFIG,
+    SCREEN_CONFIG,
+    FakeProvider,
+    buy_plan,
+    decision_draft,
+    exit_line,
+    fill_line,
+)
 from tests.test_plan_trade import TRIPPED_VALUE, provider, trip
-from tests.test_server import AFTER_CLOSE, ROOT, cache_for, journal_of
+from tests.test_server import (
+    AFTER_CLOSE,
+    ROOT,
+    cache_for,
+    call,
+    journal_of,
+    seed,
+)
 
 # The clock is AFTER_CLOSE, after 2026-10-29's close.
 RESET_AT = AFTER_CLOSE.replace(microsecond=0)
@@ -209,3 +226,114 @@ async def test_no_tool_resets_the_kill_switch_or_changes_the_limits(
     risk = next(t for t in tools if t.name == "get_risk_config")
     assert risk.annotations is not None
     assert risk.annotations.read_only_hint is True
+
+
+def hold_without_prices(cache: StockCache) -> None:
+    """A position in ASML.AS held from 2026-10-26 to 10-28, with no prices cached."""
+    seed(cache, decision_draft(plan=buy_plan()))
+    journal = journal_of(cache)
+    journal.append_fill(fill_line(1, session=date(2026, 10, 26)))
+    journal.append_exit(exit_line(1, session=date(2026, 10, 28)))
+
+
+def test_an_unknown_switch_is_not_reset(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # @AC6
+    cache = cache_for(provider(), tmp_path)
+    hold_without_prices(cache)
+    before = journal_of(cache).path.read_bytes()
+
+    code = run_main(monkeypatch, tmp_path, "reset", "--note", "why")
+
+    assert code == 2
+    error = capsys.readouterr().err
+    assert "no prices are cached for ASML.AS" in error
+    assert "Run get_portfolio first" in error
+    assert "--accept-unknown" in error
+    assert "Nothing was written" in error
+    assert journal_of(cache).path.read_bytes() == before
+
+
+def test_accept_unknown_resets_it_without_a_trip_date(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # @AC7
+    cache = cache_for(provider(), tmp_path)
+    hold_without_prices(cache)
+
+    code = run_main(
+        monkeypatch, tmp_path, "reset", "--accept-unknown", "--note", "delisted"
+    )
+
+    assert code == 0
+    (line,) = reset_lines(journal_of(cache))
+    assert line == {
+        "kind": "reset",
+        "reset_at": "2026-10-29T21:00:00Z",
+        "session": "2026-10-28",
+        "total_value": 9952.8,
+        "peak": 10000.0,
+        "drawdown": 0.0047,
+        "tripped_on": None,
+        "note": "delisted",
+    }
+    assert "unknown without the prices of ASML.AS" in capsys.readouterr().out
+
+
+@pytest.mark.anyio
+async def test_after_accept_unknown_the_missing_days_no_longer_count(
+    tmp_path: Path,
+) -> None:
+    # @AC7
+    fake = provider()
+    cache = cache_for(fake, tmp_path)
+    fake.reachable = False
+    hold_without_prices(cache)
+    journal = journal_of(cache)
+    kill_switch.reset(cache, journal, RISK_CONFIG, None, accept_unknown=True)
+
+    result = await call(cache, {}, "get_portfolio")
+
+    switch = result.structured_content["kill_switch"]
+    assert switch["tripped"] is False
+    assert switch["last_reset"]["session"] == "2026-10-28"
+
+
+def test_accept_unknown_resets_up_to_the_last_day_without_prices(
+    tmp_path: Path,
+) -> None:
+    # Still held, so no day since the fill can be valued.
+    # @AC7
+    cache = cache_for(provider(), tmp_path)
+    seed(cache, decision_draft(plan=buy_plan()))
+    journal = journal_of(cache)
+    journal.append_fill(fill_line(1, session=date(2026, 10, 26)))
+
+    code, _ = kill_switch.reset(cache, journal, RISK_CONFIG, None, accept_unknown=True)
+    again, text = kill_switch.reset(cache, journal, RISK_CONFIG, None)
+
+    assert code == 0
+    (line,) = reset_lines(journal)
+    assert line["session"] == "2026-10-29"
+    assert again == 1
+    assert "isn't tripped" in text
+
+
+def test_accept_unknown_changes_nothing_for_a_known_switch(tmp_path: Path) -> None:
+    _, cache = filled(tmp_path)
+    journal = journal_of(cache)
+    calm, _ = kill_switch.reset(cache, journal, RISK_CONFIG, None, accept_unknown=True)
+    written = reset_lines(journal)
+    trip(cache)
+
+    code, _ = kill_switch.reset(cache, journal, RISK_CONFIG, None, accept_unknown=True)
+
+    assert (calm, written) == (1, [])
+    assert code == 0
+    (line,) = reset_lines(journal)
+    assert line["tripped_on"] == "2026-10-28"

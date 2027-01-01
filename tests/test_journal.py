@@ -643,3 +643,13 @@ def test_a_stamp_from_before_since_reads_with_null_and_stays(tmp_path: Path) -> 
     assert read.regime is not None
     assert (read.regime.since, read.regime.previous_state) == (None, None)
     assert journal_file(tmp_path).read_bytes() == before
+
+
+def test_a_reset_without_a_trip_date_round_trips(tmp_path: Path) -> None:
+    # @AC7
+    journal = Journal(tmp_path / "journal")
+
+    journal.append_reset(reset_line(tripped_on=None))
+
+    assert json.loads(journal.path.read_text())["tripped_on"] is None
+    assert journal.resets() == [reset_line(tripped_on=None)]
