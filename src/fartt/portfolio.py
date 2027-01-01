@@ -18,12 +18,15 @@ The kill switch is worked out the same way, never stored: it trips on the
 first valuation day since the operator's last reset whose value is at or
 below the running peak less `kill_switch_drawdown`, and stays tripped
 until the next reset, which starts the peak again from the value at the
-reset. When a day it needs has a stock or rate without any cached candles,
+reset. It's judged on the cache as it stands, as if every ticker had been
+updated, so a provider outage doesn't release a trip. When a day it needs has a stock or rate without any cached candles,
 and no other day shows a trip, it's unknown. The open-position limit counts open positions and waiting plans
 together. Pure functions, no I/O.
 
 A valuation day the provider hasn't published yet is skipped; one it never
-will (see `late_sessions`) is valued at the last close before it.
+will (see `late_sessions`) is valued at the last close before it. While a
+ticker can't be updated, the peak skips the days after its candles; the
+kill switch doesn't.
 
 The journal keeps a fill as it was recorded. Cached prices and dividends are
 split-adjusted, so a position is valued on its filled shares times the splits
@@ -744,8 +747,9 @@ def calculate_portfolio(
     closed = _closed(by_id, exit_lines)
     total_value = _cents(cash + open_value)
     based_on = max((h.based_on for h in holdings), default=None)
+    filled = [_Held(by_id[i], f, exits.get(i)) for i, f in sorted(fills.items())]
     watch = _watch(
-        [_Held(by_id[i], f, exits.get(i)) for i, f in sorted(fills.items())],
+        filled,
         starting_capital,
         reset,
         limits.kill_switch_drawdown,
@@ -753,6 +757,22 @@ def calculate_portfolio(
         costs,
         now,
         not_updated,
+    )
+    # The switch is judged on the cache alone, as the operator's reset does:
+    # a day an outage leaves out must not turn a trip into "not tripped".
+    switch = (
+        _watch(
+            filled,
+            starting_capital,
+            reset,
+            limits.kill_switch_drawdown,
+            market,
+            costs,
+            now,
+            frozenset(),
+        )
+        if not_updated
+        else watch
     )
     peak, peak_session = watch.peak, watch.peak_session
     if total_value > peak:
@@ -788,11 +808,11 @@ def calculate_portfolio(
         kill_switch=KillSwitch(
             tripped=(
                 None
-                if watch.tripped_on is None and watch.unpriced
-                else watch.tripped_on is not None
+                if switch.tripped_on is None and watch.unpriced
+                else switch.tripped_on is not None
             ),
-            tripped_on=watch.tripped_on,
-            drawdown_at_trip=watch.drawdown_at_trip,
+            tripped_on=switch.tripped_on,
+            drawdown_at_trip=switch.drawdown_at_trip,
             threshold=limits.kill_switch_drawdown,
             drawdown=drawdown,
             last_reset=(
