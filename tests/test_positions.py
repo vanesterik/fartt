@@ -183,6 +183,82 @@ def test_the_window_never_runs_past_the_horizon() -> None:
     assert order_window(decision(), plan()) == (day(1), day(5))
 
 
+OPEN = datetime(2026, 10, 2, 7, 0, tzinfo=UTC)  # When day(1) opens on XAMS
+DURING = datetime(2026, 10, 2, 14, 0, tzinfo=UTC)
+JUST_CLOSED = datetime(2026, 10, 2, 15, 45, tzinfo=UTC)  # Before its candle is used
+DIP = (95.5, 103.0, 95.2, 102.0)  # Opens below the entry, above the stop
+
+
+@pytest.mark.parametrize("recorded_at", [OPEN, DURING, JUST_CLOSED])
+def test_an_order_does_not_fill_on_a_session_already_opened(
+    recorded_at: datetime,
+) -> None:
+    # @AC1 @AC4
+    settled = settle(sessions={1: DIP}, newest=day(4), recorded_at=recorded_at)
+
+    assert settled == Settled(None, None, None, None)
+
+
+def test_an_order_recorded_during_a_session_fills_from_the_next() -> None:
+    # @AC2
+    settled = settle(sessions={1: DIP, 2: DIP}, recorded_at=DURING)
+
+    assert settled.fill is not None
+    assert (settled.fill.session, settled.fill.price) == (day(2), 95.5)
+
+
+def test_an_order_recorded_during_a_session_expires_a_session_later() -> None:
+    # @AC2
+    assert settle(newest=day(5), recorded_at=DURING).expiry is None
+
+    settled = settle(recorded_at=DURING)
+
+    assert settled.expiry is not None
+    assert settled.expiry.session == day(6)
+
+
+@pytest.mark.parametrize(
+    ("recorded_at", "window"),
+    [
+        (datetime(2026, 10, 1, 21, 0, tzinfo=UTC), (1, 5)),  # After the close
+        (datetime(2026, 10, 2, 6, 59, 59, tzinfo=UTC), (1, 5)),  # Before the open
+        (DURING, (2, 6)),
+    ],
+)
+def test_the_window_starts_on_the_first_session_to_open(
+    recorded_at: datetime, window: tuple[int, int]
+) -> None:
+    # @AC2 @AC3
+    call = decision(recorded_at=recorded_at)
+    assert call.plan is not None
+
+    assert order_window(call, call.plan) == (day(window[0]), day(window[1]))
+
+
+def test_a_window_recorded_during_a_session_never_runs_past_the_horizon() -> None:
+    # @AC2
+    call = decision(recorded_at=DURING, horizon_ends=day(5))
+    assert call.plan is not None
+
+    assert order_window(call, call.plan) == (day(2), day(5))
+
+
+def test_an_order_recorded_on_a_saturday_can_fill_on_monday() -> None:
+    # @AC3
+    friday = day(1)
+    weekend = datetime(2026, 10, 3, 12, 0, tzinfo=UTC)
+
+    settled = settle(
+        plan(based_on=friday),
+        {2: DIP},
+        decision_session=friday,
+        recorded_at=weekend,
+    )
+
+    assert settled.fill is not None
+    assert settled.fill.session == day(2)
+
+
 def filled(sessions: dict[int, tuple[float, float, float, float]]) -> Settled:
     """Settled after a fill at the entry on session 1."""
     return settle(sessions={1: (101.0, 101.5, 99.8, 100.5)} | sessions)

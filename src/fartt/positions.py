@@ -2,8 +2,8 @@
 Paper trading a plan on the daily candles.
 
 A recorded buy's plan is a limit buy at its entry, live from the first
-session after the plan's `based_on` session for `valid_for` sessions of the
-stock's exchange, never past the call's `horizon_ends`. The first window
+session of the stock's exchange that opens after the call was recorded, for
+`valid_for` sessions, never past the call's `horizon_ends`. The first window
 session whose low reaches the entry fills it: at the open when the session
 opened at or below the entry, else at the entry. A window without such a
 session expires the order once its last session is cached.
@@ -31,7 +31,13 @@ from typing import Literal, NamedTuple
 
 from pydantic import BaseModel, Field
 
-from fartt.data import Candle, Dividend, Split, session_after
+from fartt.data import (
+    Candle,
+    Dividend,
+    Split,
+    next_session_to_open,
+    session_after,
+)
 from fartt.journal import Decision, Exit, ExitReason, Expiry, Fill
 from fartt.risk_config import Costs
 from fartt.scoring import PRICE_DECIMALS, Unscorable, rate_on
@@ -85,8 +91,8 @@ def position_state(
 def order_window(decision: Decision, plan: TradePlan) -> tuple[date, date]:
     """The first and last session the plan's limit order is live."""
     exchange = decision.exchange
-    first = session_after(exchange, plan.based_on, 1)
-    last = session_after(exchange, plan.based_on, plan.valid_for)
+    first = next_session_to_open(exchange, decision.recorded_at)
+    last = session_after(exchange, first, plan.valid_for - 1)
     return first, min(last, decision.horizon_ends)
 
 

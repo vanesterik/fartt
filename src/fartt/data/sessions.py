@@ -169,6 +169,20 @@ def session_after(exchange: str, day: date, count: int) -> date:
     return exchange_calendar(exchange).session_offset(day, count).date()
 
 
+def next_session_to_open(exchange: str, moment: datetime) -> date:
+    """
+    The first session of `exchange` that opens after `moment` (timezone-aware);
+    one that opens at exactly `moment` has opened already.
+
+    """
+    calendar = exchange_calendar(exchange)
+    local_date = moment.astimezone(calendar.tz).date()
+    session = calendar.date_to_session(local_date, direction="next")
+    while calendar.session_open(session) <= moment:
+        session = calendar.next_session(session)
+    return session.date()
+
+
 def session_before(exchange: str, day: date, count: int) -> date:
     """
     The `count`-th session of `exchange` before `day` (a session itself),

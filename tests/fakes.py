@@ -1,5 +1,5 @@
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 from typing import Any
 
@@ -228,9 +228,14 @@ def regime_stamp(**changes: Any) -> RegimeStamp:
 
 
 def decision_draft(**changes: Any) -> DecisionDraft:
-    """A call on ASML.AS recorded after 2026-10-29's close, with `changes`."""
+    """
+    A call on ASML.AS on 2026-10-29's close, with `changes`; recorded at 21:00
+    UTC on its `decision_session`, after the close.
+
+    """
+    session: date = changes.get("decision_session", date(2026, 10, 29))
     fields: dict[str, Any] = {
-        "recorded_at": datetime(2026, 10, 29, 21, 0, tzinfo=UTC),
+        "recorded_at": datetime.combine(session, time(21, 0), UTC),
         "ticker": "ASML.AS",
         "currency": "EUR",
         "exchange": "XAMS",

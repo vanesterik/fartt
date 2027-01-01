@@ -135,6 +135,28 @@ async def test_a_reached_entry_is_filled_and_reported(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_a_plan_recorded_while_open_waits_from_the_next_session(
+    tmp_path: Path,
+) -> None:
+    # @AC1 @AC5
+    recent = DAYS[-3]
+    under_way = after(recent, 1)
+    dip = {under_way: (95.5, 103.0, 95.2, 102.0)}
+    cache = cache_for(fake(dip), tmp_path)
+    recorded_at = datetime.combine(under_way, time(14, 0), UTC)
+    seed(cache, planned_call(recent, recorded_at=recorded_at))
+
+    content = (await settle_positions(cache)).structured_content
+    portfolio = (await call(cache, {}, "get_portfolio")).structured_content
+
+    assert content["filled"] == []
+    (waiting,) = content["waiting"]
+    assert waiting["until"] == after(recent, 6).isoformat()
+    (listed,) = portfolio["waiting"]
+    assert listed["valid_until"] == after(recent, 6).isoformat()
+
+
+@pytest.mark.anyio
 async def test_an_unreached_plan_waits_then_expires(tmp_path: Path) -> None:
     # @AC3
     recent = DAYS[-3]
