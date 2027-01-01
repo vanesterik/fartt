@@ -1085,7 +1085,7 @@ class PortfolioResult(BaseModel):
         default=None,
         description=(
             "What to know first: no plans yet, an unknown kill switch, stale "
-            "data, skipped days, negative cash."
+            "data, skipped days, sessions never published, negative cash."
         ),
     )
 
@@ -1426,7 +1426,9 @@ def _settle_note(
     return " ".join(notes) or None
 
 
-def _portfolio_note(portfolio: Portfolio, any_plans: bool) -> str | None:
+def _portfolio_note(
+    portfolio: Portfolio, any_plans: bool, skipped: Mapping[str, Collection[date]]
+) -> str | None:
     notes: list[str] = []
     if not any_plans:
         notes.append(
@@ -1451,6 +1453,14 @@ def _portfolio_note(portfolio: Portfolio, any_plans: bool) -> str | None:
             f"{days} valuation day{'s' if days != 1 else ''} left out of the "
             "peak: a close or exchange rate isn't cached yet."
         )
+    unpublished = never_published_note(
+        {
+            ticker: {*skipped.get(ticker, ()), *portfolio.carried.get(ticker, ())}
+            for ticker in {*skipped, *portfolio.carried}
+        }
+    )
+    if unpublished:
+        notes.append(unpublished)
     cash = portfolio.totals.cash
     if cash < 0:
         notes.append(
@@ -4621,7 +4631,7 @@ def build_server(
             closed=portfolio.closed,
             kill_switch=portfolio.kill_switch,
             limits=portfolio.limits,
-            note=_portfolio_note(portfolio, any_plans),
+            note=_portfolio_note(portfolio, any_plans, settlement.skipped),
         )
 
     @server.tool(

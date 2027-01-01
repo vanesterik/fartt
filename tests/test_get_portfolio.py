@@ -527,3 +527,25 @@ async def test_a_stock_yahoo_no_longer_lists_leaves_the_switch_unknown(
 
     assert content["kill_switch"]["tripped"] is None
     assert "ASML.AS" in content["note"]
+
+
+@pytest.mark.anyio
+async def test_a_session_never_published_is_valued_and_named_once(
+    tmp_path: Path,
+) -> None:
+    # @AC5 @AC7
+    gap = after(B, 3)  # 11 newer sessions have closed
+    provider = fake(FILLED)
+    stored = provider.histories["ASML.AS"]
+    provider.histories["ASML.AS"] = stored._replace(
+        candles=[c for c in stored.candles if c.date != gap]
+    )
+    cache = cache_for(provider, tmp_path)
+    seed(cache, planned_call(B))
+
+    content = await get_portfolio(cache)
+
+    assert content["note"] == (
+        "Never published by the provider, so treated as days without trading "
+        f"(the last close before them counts): ASML.AS {gap.isoformat()}."
+    )

@@ -22,6 +22,9 @@ reset. When a day it needs has a stock or rate without any cached candles,
 and no other day shows a trip, it's unknown. The open-position limit counts open positions and waiting plans
 together. Pure functions, no I/O.
 
+A valuation day the provider hasn't published yet is skipped; one it never
+will (see `late_sessions`) is valued at the last close before it.
+
 The journal keeps a fill as it was recorded. Cached prices and dividends are
 split-adjusted, so a position is valued on its filled shares times the splits
 after the fill session, with its prices on today's scale.
@@ -46,6 +49,7 @@ from fartt.data import (
 )
 from fartt.fundamentals import split_factor
 from fartt.journal import Decision, Exit, ExitReason, Fill, Positions, Reset
+from fartt.late_sessions import awaited_from
 from fartt.positions import order_window, plan_levels
 from fartt.risk_config import Costs, Limits
 from fartt.scoring import PRICE_DECIMALS, RATE_DECIMALS, Unscorable, rate_on
@@ -264,6 +268,12 @@ class Portfolio(BaseModel):
         description=(
             "Valuation days left out of the peak because a close or rate of "
             "theirs isn't cached yet."
+        )
+    )
+    carried: dict[str, list[date]] = Field(
+        description=(
+            "Per stock, the valuation days it's valued on an earlier close, "
+            "since the provider never published them."
         )
     )
     unpriced: list[str] = Field(
@@ -497,6 +507,11 @@ class _Held(NamedTuple):
     exit: Exit | None
 
 
+class _DayValue(NamedTuple):
+    total: float
+    carried: list[str]  # Stocks valued on an earlier close than the day's own
+
+
 def _value_on(
     day: date,
     held: Sequence[_Held],
@@ -504,15 +519,18 @@ def _value_on(
     market: Market,
     costs: Costs,
     sessions: Mapping[str, set[date]],
-) -> float | None:
+    awaited: Mapping[str, date],
+) -> _DayValue | None:
     """
     The portfolio's value at `day`'s close: cash after its fills and exits
     plus each position then open at its latest close on or before the day
     and the day's rate, with its dividends so far. `None` when a session's
-    close or a rate isn't cached.
+    close may still be published (it's on or after the ticker's `awaited`)
+    or a rate isn't cached.
 
     """
     total = starting_capital
+    carried: list[str] = []
     for decision, fill, exit in held:
         if fill.session > day:
             continue
@@ -522,10 +540,13 @@ def _value_on(
             continue
         candles = market.candles[decision.ticker]
         index = bisect_right(candles, day, key=lambda c: c.date)
-        if not index or (
-            day in sessions[decision.exchange] and candles[index - 1].date != day
-        ):
+        if not index:
             return None
+        priced = candles[index - 1].date
+        if day in sessions[decision.exchange] and priced != day:
+            if day >= awaited[decision.ticker]:
+                return None
+            carried.append(decision.ticker)
         rate: float | None = None
         pair = fx_pair(decision.currency)
         if pair is not None:
@@ -540,10 +561,10 @@ def _value_on(
             market.dividends.get(decision.ticker, []),
             shares,
             fill.session,
-            day,
+            priced,
             rate,
         )
-    return _cents(total)
+    return _DayValue(_cents(total), carried)
 
 
 def _unpriced_on(day: date, held: Sequence[_Held], market: Market) -> list[str]:
@@ -568,6 +589,7 @@ class _Watch(NamedTuple):
     peak: float
     peak_session: date | None
     skipped: int
+    carried: dict[str, list[date]]
     tripped_on: date | None
     drawdown_at_trip: float | None
     newest: date | None
@@ -583,6 +605,7 @@ def _watch(
     market: Market,
     costs: Costs,
     now: datetime,
+    not_updated: AbstractSet[str],
 ) -> _Watch:
     """
     The highest value at a valuation day's close (every session since the
@@ -606,12 +629,22 @@ def _watch(
         sessions.setdefault(decision.exchange, set()).update(
             sessions_in_range(decision.exchange, fill.session, last)
         )
+    awaited = {
+        decision.ticker: awaited_from(
+            decision.exchange,
+            market.candles.get(decision.ticker, []),
+            newest_closed_session(decision.exchange, now),
+            decision.ticker not in not_updated,
+        )
+        for decision, _, _ in held
+    }
     days = {day for exchange_days in sessions.values() for day in exchange_days}
     after = since.session if since is not None else date.min
     peak = since.total_value if since is not None else starting_capital
     peak_session = since.session if since is not None else None
     newest = peak_session
     skipped = 0
+    carried: dict[str, list[date]] = {}
     unpriced: dict[str, None] = {}
     newest_unpriced: date | None = None
     tripped_on: date | None = None
@@ -623,10 +656,15 @@ def _watch(
             newest_unpriced = day
             skipped += 1
             continue
-        value = _value_on(day, held, starting_capital, market, costs, sessions)
-        if value is None:
+        valued = _value_on(
+            day, held, starting_capital, market, costs, sessions, awaited
+        )
+        if valued is None:
             skipped += 1
             continue
+        value = valued.total
+        for ticker in dict.fromkeys(valued.carried):
+            carried.setdefault(ticker, []).append(day)
         newest = day
         if value > peak:
             peak, peak_session = value, day
@@ -637,6 +675,7 @@ def _watch(
         peak,
         peak_session,
         skipped,
+        carried,
         tripped_on,
         drawdown_at_trip,
         newest,
@@ -713,6 +752,7 @@ def calculate_portfolio(
         market,
         costs,
         now,
+        not_updated,
     )
     peak, peak_session = watch.peak, watch.peak_session
     if total_value > peak:
@@ -743,6 +783,7 @@ def calculate_portfolio(
         closed=closed,
         stale=list(dict.fromkeys(h.ticker for h in holdings if not h.is_current)),
         skipped_days=watch.skipped,
+        carried=watch.carried,
         unpriced=watch.unpriced,
         kill_switch=KillSwitch(
             tripped=(
