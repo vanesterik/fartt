@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from mcp import Client
 
+from fartt.data import Candle, History, Split
 from fartt.server import build_server
 from fartt.server import server as server_module
 from fartt.stock_cache import StockCache
@@ -13,6 +14,7 @@ from tests.fakes import (
     MARKET_CONFIG,
     RISK_CONFIG,
     SCREEN_CONFIG,
+    FakeProvider,
     exit_line,
     fill_line,
     reset_line,
@@ -21,6 +23,7 @@ from tests.test_server import cache_for, call, journal_of, seed
 from tests.test_settle_positions import (
     DAYS,
     ENTRY,
+    QUIET,
     STOP,
     TARGET,
     B,
@@ -328,3 +331,40 @@ async def test_get_portfolio_shows_the_reset_and_measures_from_it(
         LOSS_EXIT.isoformat(),
     )
     assert totals["drawdown"] == switch["drawdown"] == 0
+
+
+def split_ten_for_one(provider: FakeProvider) -> None:
+    """The next session closes: the stock has split 10-for-1, at the same value."""
+    day = after(DAYS[-1], 1)
+    candles = [*provider.histories["ASML.AS"].candles, Candle(day, *QUIET, 1000.0)]
+    provider.histories["ASML.AS"] = History(
+        [Candle(c.date, *(p / 10 for p in c[1:5]), c.volume) for c in candles],
+        [],
+        [Split(day, 10.0)],
+    )
+    provider.now = datetime(2026, 10, 30, 21, 0, tzinfo=UTC)
+
+
+@pytest.mark.anyio
+async def test_a_split_changes_neither_the_total_nor_the_recorded_fill(
+    tmp_path: Path,
+) -> None:
+    # @AC1 @AC7
+    provider = fake(FILLED)
+    cache = cache_for(provider, tmp_path)
+    seed(cache, planned_call(B))
+    before = await get_portfolio(cache)
+    recorded = await call(cache, {}, "get_decisions")
+    split_ten_for_one(provider)
+
+    content = await get_portfolio(cache)
+
+    assert content["totals"]["total_value"] == before["totals"]["total_value"]
+    assert content["kill_switch"]["tripped"] is False
+    (held,) = content["open"]
+    assert (held["last_close"], held["is_current"]) == (QUIET_CLOSE / 10, True)
+    decisions = await call(cache, {}, "get_decisions")
+    (entry,) = decisions.structured_content["decisions"]
+    (earlier,) = recorded.structured_content["decisions"]
+    assert entry["position"]["fill"] == earlier["position"]["fill"]
+    assert entry["position"]["fill"]["price"] == ENTRY

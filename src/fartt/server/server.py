@@ -1770,6 +1770,7 @@ def portfolio_on_cache(
     market = Market(
         {ticker: reader.candles(ticker) for ticker in tickers},
         {ticker: reader.dividends(ticker) for ticker in tickers},
+        {ticker: reader.splits(ticker) for ticker in tickers},
     )
     portfolio = calculate_portfolio(
         decisions,

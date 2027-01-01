@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from fartt.data import Candle, Dividend, sessions_in_range
+from fartt.data import Candle, Dividend, Split, sessions_in_range
 from fartt.journal import Decision, Exit, Expiry, Fill, Positions, Reset
 from fartt.portfolio import (
     MAX_RECENT,
@@ -73,6 +73,7 @@ def portfolio(
     dividends: Mapping[str, Sequence[Dividend]] | None = None,
     not_updated: frozenset[str] = frozenset(),
     reset: Reset | None = None,
+    splits: Mapping[str, Sequence[Split]] | None = None,
 ) -> Portfolio:
     positions = Positions(
         {f.decision_id: f for f in fills},
@@ -82,13 +83,14 @@ def portfolio(
     market = Market(
         candles if candles is not None else {"ASML.AS": history()},
         dividends or {},
+        splits or {},
     )
     return calculate_portfolio(
         list(decisions), positions, market, COSTS, LIMITS, NOW, not_updated, reset
     )
 
 
-def sale(shares: int, price: float, rate: float | None = None) -> float:
+def sale(shares: float, price: float, rate: float | None = None) -> float:
     """What selling `shares` at `price` brings in EUR after the sell leg's costs."""
     currency = "EUR" if rate is None else "USD"
     exchange = XAMS if rate is None else XNYS
@@ -587,3 +589,134 @@ def test_a_tripped_switch_refuses_a_plan() -> None:
     assert "task reset-kill-switch" in message
     assert "record nothing for a buy and say why in the report" in message
     assert isinstance(switch, KillSwitch)
+
+
+TEN_FOR_ONE = [Split(date(2026, 11, 3), 10.0)]
+SPLITS = [
+    pytest.param(TEN_FOR_ONE, 10.0, id="10-for-1"),
+    pytest.param([Split(date(2026, 11, 3), 0.1)], 0.1, id="1-for-10"),
+    pytest.param([Split(date(2026, 11, 3), 1.5)], 1.5, id="3-for-2"),
+    pytest.param(
+        [Split(date(2026, 11, 2), 2.0), Split(date(2026, 11, 4), 5.0)],
+        10.0,
+        id="two splits",
+    ),
+]
+
+
+def rescaled(candles: Sequence[Candle], factor: float) -> list[Candle]:
+    """`candles` as Yahoo gives them once splits of `factor` together are known."""
+    return [Candle(c.date, *(p / factor for p in c[1:5]), c.volume) for c in candles]
+
+
+def held_in(
+    currency: str,
+    factor: float = 1.0,
+    splits: Sequence[Split] = (),
+    exits: Iterable[Exit] = (),
+    closes: Mapping[date, float] | None = None,
+) -> Portfolio:
+    """10 shares bought at 600 on 2026-10-30, on candles rescaled by `factor`."""
+    if currency == "EUR":
+        return portfolio(
+            [call(1)], fills=[BIG], exits=exits,
+            candles={"ASML.AS": rescaled(history(closes=closes), factor)},
+            splits={"ASML.AS": splits},
+        )  # fmt: skip
+    fill = fill_line(1, shares=10, rate=1.16, value=round(6000 / 1.16, 2))
+    return portfolio(
+        [us_call(1)], fills=[fill], exits=exits,
+        candles={
+            "AAPL": rescaled(history(US_DAYS, closes), factor),
+            "EURUSD=X": rates(1.15),
+        },
+        splits={"AAPL": splits},
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("currency", ["EUR", "USD"])
+@pytest.mark.parametrize(("splits", "factor"), SPLITS)
+def test_a_split_leaves_an_open_positions_value_alone(
+    currency: str, splits: list[Split], factor: float
+) -> None:
+    # @AC1 @AC5
+    before = held_in(currency)
+
+    after = held_in(currency, factor, splits)
+
+    for name in ("total_value", "open_value", "unrealised_pnl", "peak", "open_risk"):
+        assert getattr(after.totals, name) == pytest.approx(
+            getattr(before.totals, name), abs=0.05
+        ), name
+    assert after.totals.drawdown == pytest.approx(before.totals.drawdown, abs=1e-4)
+    assert after.kill_switch.tripped is False
+
+
+@pytest.mark.parametrize("currency", ["EUR", "USD"])
+def test_a_split_after_the_exit_leaves_the_peak_and_the_switch_alone(
+    currency: str,
+) -> None:
+    # @AC2
+    exits = [exit_line(1, value=5000.0, pnl=-180.0)]  # On 2026-11-02
+    before = held_in(currency, exits=exits)
+
+    after = held_in(currency, 10.0, TEN_FOR_ONE, exits)
+
+    assert after.totals == before.totals
+    assert after.kill_switch == before.kill_switch
+    assert after.kill_switch.tripped is False
+
+
+def test_part_of_a_share_after_a_split_is_valued() -> None:
+    # @AC5
+    result = portfolio(
+        [call(1)], fills=[fill_line(1, shares=5, value=3000.0)],
+        candles={"ASML.AS": rescaled(history(), 1.5)},
+        splits={"ASML.AS": [Split(date(2026, 11, 3), 1.5)]},
+    )  # fmt: skip
+
+    (held,) = result.open
+    assert held.value == sale(7.5, round(LAST / 1.5, 4))
+
+
+def test_a_split_on_the_fill_session_counts_as_before_the_fill() -> None:
+    # The plan is from before the split, the fill already at the new price.
+    result = portfolio(
+        [call(1)], fills=[fill_line(1, price=60.0, shares=20)],
+        candles={"ASML.AS": rescaled(history(), 10.0)},
+        splits={"ASML.AS": [Split(date(2026, 10, 30), 10.0)]},
+    )  # fmt: skip
+
+    assert result.totals.open_value == sale(20, 61.0)
+    assert result.totals.open_risk == round(sale(20, 61.0) - sale(20, 58.0), 2)
+
+
+def test_dividends_count_on_the_shares_after_the_split() -> None:
+    # @AC4: Yahoo gives every dividend split-adjusted, also one from before it.
+    dividends = [
+        Dividend(date(2026, 11, 2), 0.5),
+        Dividend(date(2026, 11, 4), 0.3),
+    ]
+
+    result = portfolio(
+        [call(1)], fills=[fill_line(1)],
+        candles={"ASML.AS": rescaled(history(), 10.0)},
+        dividends={"ASML.AS": dividends},
+        splits={"ASML.AS": TEN_FOR_ONE},
+    )  # fmt: skip
+
+    (held,) = result.open
+    assert held.dividends == 16.0  # 20 shares x 0.80
+    assert result.totals.peak == result.totals.total_value
+
+
+@pytest.mark.parametrize("currency", ["EUR", "USD"])
+def test_a_real_fall_on_a_split_stock_still_trips_the_switch(currency: str) -> None:
+    # @AC6
+    closes = {date(2026, 11, 5): 400.0}
+    unsplit = held_in(currency, closes=closes)
+
+    switch = held_in(currency, 10.0, TEN_FOR_ONE, closes=closes).kill_switch
+
+    assert (switch.tripped, switch.tripped_on) == (True, date(2026, 11, 5))
+    assert switch == unsplit.kill_switch
