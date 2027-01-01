@@ -44,6 +44,7 @@ ESTIMATE_TOOL = "estimate_value"
 COMPANY_EVENTS_TOOL = "get_events"
 NEWS_TOOL = "get_news"
 SCREEN_TOOL = "screen"
+CHART_TOOL = "render_chart"
 PROCEDURE_TOOL = "get_analysis_procedure"
 # Fixed, so returns in get_performance are comparable across calls; a plan's
 # position closes at its call's horizon, so call and trade cover one span.
@@ -157,12 +158,26 @@ STEPS: tuple[Step, ...] = (
         5,
         "Technical analysis (timing)",
         "Is now a good moment, and where is the risk?",
-        ("get_trend", "get_indicators", "get_support_resistance", "get_candles"),
+        (
+            "get_trend",
+            "get_indicators",
+            "get_support_resistance",
+            "get_candles",
+            CHART_TOOL,
+        ),
         detail=(
             "Start with the trend: the daily and weekly direction and whether "
             "they align. Then the indicators, the support and resistance zones "
             "with their signs, and the recent candles for what the others "
-            "don't show."
+            "don't show.\n"
+            f"Last, compare `{CHART_TOOL}`'s picture with the numbers already "
+            "read: the trend's direction, where the price stands against its "
+            "averages and zones, the RSI and MACD, and the volume. The numbers "
+            "win:\n"
+            "- You misread a number: read the tool's answer again and correct "
+            "yourself from that.\n"
+            "- Chart and tool really show different values: report a possible "
+            "fault in the server and weigh the tool's numbers."
         ),
     ),
     Step(
@@ -254,6 +269,8 @@ TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
     "get_indicators": ("moving_averages", "rsi", "macd", "volume", "atr"),
     "get_support_resistance": ("support_resistance",),
     "get_candles": (),
+    # The chart checks the reading of the numbers; it's no evidence of its own.
+    CHART_TOOL: (),
     "get_quote": ("spread",),
     # A plan or the portfolio's room is evidence, but no journal signal.
     PORTFOLIO_TOOL: (),
@@ -426,6 +443,8 @@ none in the last 30 days, which doesn't mean nothing happened, and record no \
 `news` signal.
 - `{NEWS_TOOL}`'s list doesn't reach back 30 days (`window.covers_from` is later \
 than `window.start`): report from when it starts, and weigh what is there.
+- `{CHART_TOOL}` fails: report the reason, and still make and record the call. A \
+failed chart isn't stale data.
 
 ## Decision rules
 - No `buy` while the weekly trend (`get_trend`'s `weekly.direction`) is \
@@ -481,6 +500,8 @@ With events pointing both ways, the stance is the way they point together, and \
 the reasoning names both.
 - Without an event, record no `news` signal: the absence of bad news is never \
 evidence for a `buy`. News changes nothing about the plan's prices or `valid_for`.
+- A chart never counts for or against a call and has no signal. The reasoning \
+uses neither it nor any pattern on it.
 - When in doubt, `pass`. A `buy` needs the evidence to clearly favour it, and \
 the reasoning must name what speaks against it.
 - Say what kind of `pass` it is, in the reasoning's first words; there are \

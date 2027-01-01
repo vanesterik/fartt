@@ -93,9 +93,70 @@ def test_step_3_says_a_named_stock_wasnt_screened() -> None:
 
 def test_step_5_names_the_technical_tools_trend_first() -> None:
     text = step_text(5)
-    tools = ["get_trend", "get_indicators", "get_support_resistance", "get_candles"]
+    tools = [
+        "get_trend",
+        "get_indicators",
+        "get_support_resistance",
+        "get_candles",
+        "render_chart",
+    ]
     positions = [text.index(tool) for tool in tools]
     assert positions == sorted(positions)
+
+
+def test_step_5_compares_the_chart_with_the_numbers_last() -> None:
+    # @AC1
+    assert STEPS[4].tools[-1] == "render_chart"
+    text = step_text(5)
+    assert (
+        'then `get_candles(ticker="ASML.AS")`, then `render_chart(ticker="ASML.AS")`.'
+        in text
+    )
+    assert "Last, compare `render_chart`'s picture with the numbers already read" in (
+        text
+    )
+    for compared in (
+        "the trend's direction",
+        "where the price stands against its averages and zones",
+        "the RSI and MACD",
+        "the volume",
+    ):
+        assert compared in text
+
+
+def test_the_numbers_win_from_the_chart() -> None:
+    # @AC2
+    text = step_text(5)
+    assert "The numbers win" in text
+    lines = text.splitlines()
+    (misread,) = [x for x in lines if x.startswith("- You misread a number")]
+    assert "read the tool's answer again and correct yourself from that" in misread
+    (fault,) = [x for x in lines if x.startswith("- Chart and tool really show")]
+    assert "report a possible fault in the server" in fault
+    assert "weigh the tool's numbers" in fault
+
+
+def test_a_chart_never_counts_in_a_call() -> None:
+    # @AC3
+    lines = section("Decision rules").splitlines()
+    (rule,) = [x for x in lines if x.startswith("- A chart")]
+    assert "never counts for or against a call and has no signal" in rule
+    assert "The reasoning uses neither it nor any pattern on it" in rule
+    assert TOOL_SIGNALS["render_chart"] == ()
+
+
+def test_a_failed_chart_never_stops_a_call() -> None:
+    # @AC5
+    lines = section("Stale data").splitlines()
+    (line,) = [x for x in lines if x.startswith("- `render_chart` fails")]
+    assert "report the reason, and still make and record the call" in line
+    assert "A failed chart isn't stale data" in line
+
+
+def test_the_checkin_and_the_opening_have_no_chart() -> None:
+    # @AC7
+    for text in (checkin_prompt(), opening_prompt()):
+        assert "render_chart" not in text
 
 
 def test_step_6_reads_the_portfolio_then_plans_the_trade() -> None:
@@ -259,6 +320,7 @@ def test_procedure_tools_names_every_tool_the_prompt_uses() -> None:
         "get_indicators",
         "get_support_resistance",
         "get_candles",
+        "render_chart",
         "get_portfolio",
         "plan_trade",
         "get_quote",
