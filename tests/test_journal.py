@@ -553,6 +553,19 @@ def test_a_journal_from_before_fundamentals_reads_unchanged(tmp_path: Path) -> N
     assert journal.path.read_bytes() == before
 
 
+def test_a_journal_from_before_news_reads_unchanged(tmp_path: Path) -> None:
+    # @AC8
+    names = SIGNALS[:11]
+    assert names[-1] == "earnings"
+    signals = [Signal.model_validate({"name": n, "stance": "for"}) for n in names]
+    stored = Journal(tmp_path).append(decision_draft(signals=signals))
+    journal = Journal(tmp_path)
+    before = journal.path.read_bytes()
+
+    assert journal.decisions() == [stored]
+    assert journal.path.read_bytes() == before
+
+
 def test_a_regime_is_stored_with_its_call(tmp_path: Path) -> None:
     # @AC6
     stamp = regime_stamp()

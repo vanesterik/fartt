@@ -1418,13 +1418,14 @@ async def test_record_decision_takes_the_market_regime(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("name", ["fundamentals", "earnings"])
-async def test_the_journal_takes_the_fundamentals_and_earnings_signals(
-    tmp_path: Path, name: str
+@pytest.mark.parametrize("stance", ["for", "against"])
+@pytest.mark.parametrize("name", ["fundamentals", "earnings", "news"])
+async def test_the_journal_takes_the_signals_of_step_4(
+    tmp_path: Path, name: str, stance: str
 ) -> None:
     # @AC7
     cache = cache_for(provider(sessions("XAMS", 3)), tmp_path)
-    signal = {"name": name, "stance": "against", "note": "as read"}
+    signal = {"name": name, "stance": stance, "note": "as read"}
 
     result = await record(cache, signals=[signal])
 
@@ -2163,8 +2164,8 @@ async def test_ten_of_the_largest_calls_fit_within_max_decisions_chars(
         set(entry["regime"]) == {"market", "state", "based_on", "is_current"}
         for entry in result.structured_content["decisions"]
     )
-    # @AC8 (#193): every one of the eleven signals.
-    assert server_module.MAX_DECISIONS_CHARS == 70_000
+    # @AC8 (#193): every one of the signals.
+    assert server_module.MAX_DECISIONS_CHARS == 71_000
     assert (
         len(json.dumps(result.structured_content)) <= server_module.MAX_DECISIONS_CHARS
     )

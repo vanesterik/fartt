@@ -273,6 +273,26 @@ async def test_the_largest_result_fits(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_get_performance_sets_calls_with_news_beside_those_without(
+    tmp_path: Path,
+) -> None:
+    # @AC8
+    cache = a_cache(tmp_path)
+    for _ in range(10):
+        scored(cache, 0.02, signals=[Signal(name="news", stance="for")])
+    for _ in range(3):  # as calls from before the signal: without it
+        scored(cache, 0.01)
+
+    signals = (await get_performance(cache)).structured_content["signals"]
+
+    (news,) = [s for s in signals if s["signal"] == "news"]
+    assert news["used"]["calls"] == 10
+    assert news["used"]["average_excess_return"] == 0.02
+    assert news["not_used"]["calls"] == 3
+    assert news["not_used"]["average_excess_return"] is None
+
+
+@pytest.mark.anyio
 async def test_get_performance_splits_the_calls_by_regime(tmp_path: Path) -> None:
     # @AC8
     cache = a_cache(tmp_path)
