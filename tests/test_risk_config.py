@@ -69,7 +69,13 @@ def test_the_checked_in_file_is_tracked_and_the_cache_is_ignored() -> None:
         check=False,
     )
     ignored = subprocess.run(
-        ["git", "check-ignore", "assets/stocks/AAPL", "assets/journal/x"],
+        [
+            "git",
+            "check-ignore",
+            "assets/stocks/AAPL",
+            "assets/journal/x",
+            "assets/charts/ASML.AS.png",
+        ],
         cwd=ROOT,
         capture_output=True,
         check=False,
@@ -77,7 +83,11 @@ def test_the_checked_in_file_is_tracked_and_the_cache_is_ignored() -> None:
     )
 
     assert tracked.returncode == 0, tracked.stderr
-    assert ignored.stdout.split() == ["assets/stocks/AAPL", "assets/journal/x"]
+    assert ignored.stdout.split() == [
+        "assets/stocks/AAPL",
+        "assets/journal/x",
+        "assets/charts/ASML.AS.png",
+    ]
 
 
 def raw() -> dict[str, Any]:
