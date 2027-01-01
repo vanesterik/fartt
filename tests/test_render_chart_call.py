@@ -100,7 +100,7 @@ async def test_a_closed_call_is_drawn_and_returned(
         "fill": {"session": DAYS[-29].isoformat(), "price": 99.0},
         "exit": {"session": DAYS[-20].isoformat(), "price": 112.0, "reason": "target"},
     }
-    candles, count, _, title, _, marks = drawn[-1]
+    candles, count, _, title, _, marks, _ = drawn[-1]
     assert (candles[-1].date, count) == (HORIZON, 120)
     assert facts["close"] == candles[-1].close
     assert title == f"ASML.AS · call 1 · buy · {CALLED.isoformat()}"
@@ -147,6 +147,8 @@ async def test_the_averages_are_as_of_the_charts_last_session(tmp_path: Path) ->
     assert facts["end"] == content["based_on"]
     for name in ("sma_20", "sma_50", "sma_200"):
         assert facts[name] == content[name]["value"]
+    assert facts["rsi"] == content["rsi"]["value"]
+    assert facts["macd"].items() <= content["macd"].items()
 
 
 @pytest.mark.anyio

@@ -1288,6 +1288,7 @@ def test_the_instructions_say_a_chart_is_a_check_not_a_signal() -> None:
     sentence = next(s for s in sentences if "render_chart" in s)
     assert "path" in sentence
     assert "never a signal of its own" in sentence
+    assert "RSI and MACD" in sentence
 
 
 def test_the_instructions_say_a_recorded_call_can_be_drawn() -> None:

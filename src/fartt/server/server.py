@@ -234,6 +234,7 @@ from fartt.value_estimate import (
 from fartt.visualization.candlestick_chart import (
     Band,
     CallMarks,
+    Momentum,
     Side,
     call_title,
     chart_title,
@@ -296,7 +297,7 @@ INSTRUCTIONS = (
     "signals: weigh them together. get_support_resistance's signs say which "
     "way each points (holding or breaking); they aren't summed into a verdict. "
     "render_chart draws a ticker's candles, moving averages, support and "
-    "resistance zones and volume: the "
+    "resistance zones, volume, RSI and MACD: the "
     "operator opens the image at path, and you use it to check your reading of "
     "the numbers, never a signal of its own. "
     "With decision, a recorded call's id, it draws that call instead: its entry, "
@@ -499,6 +500,12 @@ class ChartZone(BaseModel):
     strength: int = Field(description="0-100, as get_support_resistance gives it.")
 
 
+class ChartMacd(BaseModel):
+    line: float = Field(description="The MACD line.")
+    signal: float = Field(description="Its signal line.")
+    histogram: float = Field(description="line - signal.")
+
+
 class ChartResult(BaseModel):
     ticker: str = Field(description="The ticker, in Yahoo's format.")
     name: str = Field(description="The company's name.")
@@ -512,6 +519,14 @@ class ChartResult(BaseModel):
     sma_20: float | None = Field(description="The last SMA 20, null if not drawn.")
     sma_50: float | None = Field(description="The last SMA 50, null if not drawn.")
     sma_200: float | None = Field(description="The last SMA 200, null if not drawn.")
+    rsi: float | None = Field(
+        description="The last RSI 14, as get_indicators gives it; null if not drawn."
+    )
+    macd: ChartMacd | None = Field(
+        description=(
+            "The last MACD (12, 26, 9), as get_indicators gives it; null if not drawn."
+        )
+    )
     zones_as_of: str = Field(
         description=(
             "The session the zones are as of, ISO 8601: end, or a call's session."
@@ -3070,6 +3085,7 @@ def _chart_note(
     count: int,
     cached: int,
     undrawn: list[int],
+    unpanelled: list[str],
     zones: str | None,
     off_chart: list[Band],
     call_notes: list[str],
@@ -3089,6 +3105,7 @@ def _chart_note(
     ]
     if not has_volume(drawn):
         notes.append("There is no volume for these sessions, so no volume panel.")
+    notes += unpanelled
     if zones:
         notes.append(zones)
     notes += [
@@ -3692,7 +3709,8 @@ def build_server(
         """
         Draw a ticker's newest closed daily sessions as one image: candles, the
         SMA 20, 50 and 200, get_support_resistance's zones as bands (support
-        green, resistance red, a stronger one darker), and volume below. With
+        green, resistance red, a stronger one darker), and volume, RSI and MACD
+        below, with their last values as get_indicators gives them. With
         decision instead of ticker, draw that recorded call: a dotted line at
         its session, its entry, stop and target from there on, its fill and exit
         as last settled, and the zones as they stood at the call, up to the
@@ -3735,6 +3753,11 @@ def build_server(
         values = {p: block.value if block else None for p, block in averages.items()}
         drawn = candles[-charted.sessions :]
         lines = [period for period, block in averages.items() if block]
+        blocks: dict[Momentum, Rsi | Macd | None] = {
+            "rsi": indicators.rsi,
+            "macd": indicators.macd,
+        }
+        momentum: list[Momentum] = [name for name, block in blocks.items() if block]
         levels = _levels("render_chart", cache, listing, charted.zone_candles)
         bands = [
             *_bands("support", levels.support),
@@ -3753,7 +3776,7 @@ def build_server(
             )
             zones_note = levels.note and f"Zones at the call: {levels.note}"
         png = draw_candlestick_chart(
-            candles, charted.sessions, lines, title, bands, charted.marks
+            candles, charted.sessions, lines, title, bands, charted.marks, momentum
         )
         path = _save_chart(charts_dir, name, png)
         logger.info(f"render_chart {name}: {len(drawn)} sessions, current={not stale}")
@@ -3770,6 +3793,14 @@ def build_server(
             sma_20=values[20],
             sma_50=values[50],
             sma_200=values[200],
+            rsi=indicators.rsi.value if indicators.rsi else None,
+            macd=ChartMacd(
+                line=indicators.macd.line,
+                signal=indicators.macd.signal,
+                histogram=indicators.macd.histogram,
+            )
+            if indicators.macd
+            else None,
             zones_as_of=levels.based_on,
             support=[
                 ChartZone(low=z.low, high=z.high, strength=z.strength)
@@ -3787,6 +3818,11 @@ def build_server(
                 charted.sessions,
                 len(candles),
                 [period for period, block in averages.items() if not block],
+                [
+                    f"No {name.upper()} panel: {indicators.missing[name]}"
+                    for name in blocks
+                    if name not in momentum
+                ],
                 zones_note,
                 price_view(
                     candles, charted.sessions, lines, bands, charted.marks
