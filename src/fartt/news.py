@@ -27,10 +27,13 @@ from fartt.data import (
 WINDOW_DAYS = 30
 MAX_ABOUT_COMPANY = 15
 MAX_OTHER = 5
+MAX_RELEASES = 5
 MAX_SUMMARY = 200
-# The items' share of the answer's 16,000 characters of JSON. Twenty usual ones
-# are about 10,000; the longest titles and links would go over.
+# The headlines' and the releases' share of the answer's 20,000 characters of
+# JSON. Twenty usual headlines are about 10,000 and five usual releases about
+# 3,000; the longest titles and links would go over.
 MAX_ITEMS_CHARS = 14_500
+MAX_RELEASES_CHARS = 4_000
 # How much of a release's text may name the company for it to be about it.
 RELEASE_START = 160
 
@@ -70,6 +73,11 @@ _GENERAL = _words(
     "united universal water west western world"
 )
 
+_UNREAD_RELEASES = (
+    "The press releases couldn't be read, so what the company itself announced may "
+    "be missing. The headlines are complete without them."
+)
+
 
 class NewsItem(BaseModel):
     title: str = Field(description="The headline, as published.")
@@ -93,6 +101,12 @@ class NewsWindow(BaseModel):
             "oldest item when that is later."
         )
     )
+    releases_cover_from: datetime | None = Field(
+        description=(
+            "As covers_from, for the list of press releases; null when it couldn't "
+            "be read."
+        )
+    )
     new_since: datetime = Field(
         description=(
             "From when news is new: the close of the session before the newest "
@@ -104,6 +118,15 @@ class NewsWindow(BaseModel):
 class LeftOut(BaseModel):
     about_company: int = Field(description="More items that name the company.")
     other: int = Field(description="More items that don't.")
+    press_releases: int | None = Field(
+        description="More press releases about the company; null when unread."
+    )
+    unrelated_releases: int | None = Field(
+        description=(
+            "Press releases that aren't about the company, never listed; null when "
+            "unread."
+        )
+    )
 
 
 class StockNews(BaseModel):
@@ -116,8 +139,17 @@ class StockNews(BaseModel):
             "The newest of the rest, newest first: they may not be about the company."
         )
     )
+    press_releases: list[NewsItem] | None = Field(
+        description=(
+            "The newest press releases about the company, newest first; empty when "
+            "there were none, null when they couldn't be read."
+        )
+    )
     left_out: LeftOut = Field(
         description="How many more items the window holds than are listed."
+    )
+    warning: str | None = Field(
+        description="That the press releases couldn't be read; else null."
     )
     note: str | None = Field(
         description="What to know about missing news; null when there is nothing."
@@ -125,51 +157,97 @@ class StockNews(BaseModel):
 
 
 def calculate_news(
-    data: CompanyNews, ticker: str, now: datetime, days: int = WINDOW_DAYS
+    data: CompanyNews,
+    releases: CompanyNews | None,
+    ticker: str,
+    now: datetime,
+    days: int = WINDOW_DAYS,
 ) -> StockNews:
     """
     The headlines published in the `days` days up to `now`, those that name the
-    company apart from the rest, with what isn't listed counted.
+    company apart from the rest, and the press releases about the company, with
+    what isn't listed counted. `releases` is None when they couldn't be read.
 
     """
     now = now.astimezone(UTC).replace(microsecond=0)
     start = now - timedelta(days=days)
     new_since = _new_since(ticker, now)
-    # Nothing below sees an item that wasn't public yet.
-    public = sorted(
-        (a for a in data.articles if a.published <= now),
-        key=lambda a: a.published,
-        reverse=True,
-    )
+    public = _public(data.articles, now)
+    public_releases = None if releases is None else _public(releases.articles, now)
+
+    own: list[Article] = []
+    unrelated: list[Article] = []
+    for found in public_releases or []:
+        if found.published >= start:
+            about_it = is_about_company(found, data.name, ticker)
+            (own if about_it else unrelated).append(found)
+    # Apart, so another company's release can't hide one with the same headline.
+    own, unrelated = _without_repeats(own), _without_repeats(unrelated)
+    listed = [_item(a, new_since) for a in own[:MAX_RELEASES]]
+    _fit(MAX_RELEASES_CHARS, listed)
+
+    shown = {item.title for item in listed}
     in_window = _without_repeats([a for a in public if a.published >= start])
     named: list[Article] = []
     rest: list[Article] = []
     for found in in_window:
+        if found.title in shown:
+            continue
         names_it = names_company(found.title, data.name, ticker)
         (named if names_it else rest).append(found)
     about = [_item(a, new_since) for a in named[:MAX_ABOUT_COMPANY]]
     other = [_item(a, new_since) for a in rest[:MAX_OTHER]]
-    _fit(about, other)
-    oldest = public[-1].published.replace(microsecond=0) if public else start
-    covers_from = max(start, oldest)
-    older = next((a for a in public if a.published < start), None)
+    _fit(MAX_ITEMS_CHARS, about, other)
+
+    covers_from = _covers_from(public, start)
+    releases_from = (
+        None if public_releases is None else _covers_from(public_releases, start)
+    )
+    unread = public_releases is None
     return StockNews(
         window=NewsWindow(
-            start=start, end=now, covers_from=covers_from, new_since=new_since
+            start=start,
+            end=now,
+            covers_from=covers_from,
+            releases_cover_from=releases_from,
+            new_since=new_since,
         ),
         about_company=about,
         other=other,
+        press_releases=None if unread else listed,
         left_out=LeftOut(
-            about_company=len(named) - len(about), other=len(rest) - len(other)
+            about_company=len(named) - len(about),
+            other=len(rest) - len(other),
+            press_releases=None if unread else len(own) - len(listed),
+            unrelated_releases=None if unread else len(unrelated),
         ),
+        warning=_UNREAD_RELEASES if unread else None,
         note=_note(
-            older,
-            has_news=bool(in_window),
+            next((a for a in public if a.published < start), None),
+            has_headlines=bool(named or rest),
             names_it=bool(named),
+            has_releases=None if unread else bool(own),
             covers_from=covers_from if covers_from > start else None,
+            releases_from=(
+                releases_from if releases_from and releases_from > start else None
+            ),
             days=days,
         ),
     )
+
+
+def _public(articles: list[Article], now: datetime) -> list[Article]:
+    # Newest first. Nothing after this sees an item that wasn't public yet.
+    return sorted(
+        (a for a in articles if a.published <= now),
+        key=lambda a: a.published,
+        reverse=True,
+    )
+
+
+def _covers_from(public: list[Article], start: datetime) -> datetime:
+    oldest = public[-1].published.replace(microsecond=0) if public else start
+    return max(start, oldest)
 
 
 def _new_since(ticker: str, now: datetime) -> datetime:
@@ -201,40 +279,63 @@ def _item(article: Article, new_since: datetime) -> NewsItem:
     )
 
 
-def _fit(about: list[NewsItem], other: list[NewsItem]) -> None:
-    # Drops the oldest item, those of `other` first, until the lists fit.
-    while (about or other) and sum(
-        len(json.dumps(item.model_dump(mode="json"))) for item in (*about, *other)
-    ) > MAX_ITEMS_CHARS:
-        (other or about).pop()
+def _fit(limit: int, *lists: list[NewsItem]) -> None:
+    # Drops the oldest item, those of the last list first, until they fit.
+    while (
+        any(lists)
+        and sum(
+            len(json.dumps(item.model_dump(mode="json")))
+            for items in lists
+            for item in items
+        )
+        > limit
+    ):
+        next(items for items in reversed(lists) if items).pop()
 
 
 def _note(
     older: Article | None,
     *,
-    has_news: bool,
+    has_headlines: bool,
     names_it: bool,
+    has_releases: bool | None,
     covers_from: datetime | None,
+    releases_from: datetime | None,
     days: int,
 ) -> str | None:
-    if not has_news:
+    notes: list[str] = []
+    if not has_headlines:
         before = (
             f" Its newest older item is from {older.published.date().isoformat()}."
             if older
             else ""
         )
         period = "day" if days == 1 else f"{days} days"
-        return (
-            f"Yahoo has no news for this stock in the last {period}."
-            f"{before} That doesn't mean nothing happened."
-        )
-    notes: list[str] = []
-    if not names_it:
+        if has_releases:
+            notes.append(
+                f"There are no headlines for this stock in the last {period} "
+                "besides the press releases in press_releases."
+            )
+        else:
+            # Without the releases, only the headlines are known to be missing.
+            what = "headlines" if has_releases is None else "news"
+            notes.append(
+                f"Yahoo has no {what} for this stock in the last {period}."
+                f"{before} That doesn't mean nothing happened."
+            )
+    elif not names_it:
         notes.append("No headline names the company, so the items may not be about it.")
+        if has_releases:
+            notes.append("The releases in press_releases are.")
     if covers_from is not None:
         notes.append(
             f"Yahoo's list goes back only to {covers_from:%Y-%m-%d %H:%M} UTC, so "
             "earlier news may be missing."
+        )
+    if releases_from is not None:
+        notes.append(
+            "Yahoo's list of press releases goes back only to "
+            f"{releases_from:%Y-%m-%d %H:%M} UTC, so earlier ones may be missing."
         )
     return " ".join(notes) or None
 
