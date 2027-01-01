@@ -748,3 +748,75 @@ def test_a_split_still_rebuilds_a_cache_with_a_gap(
 
     assert cache.update("AAPL").rebuilt is not None
     assert cache.latest("AAPL", 100) == halved
+
+
+def halving_history(split_day: date, *splits: Split) -> History:
+    """
+    AAPL trading at half the price from `split_day`, which Yahoo hasn't
+    published. With `splits` it has: the session and the split, and every
+    earlier price halved.
+
+    """
+    candles = [
+        stock_candle(day, 51.0 if day >= split_day or splits else 102.0)
+        for day in LONG
+        if splits or day != split_day
+    ]
+    return History(candles, [], list(splits))
+
+
+def test_a_late_session_that_brings_its_split_rebuilds_the_history(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    provider.now = AFTER_CLOSE
+    provider.histories["AAPL"] = halving_history(LONG[-4])
+    cache.update("AAPL")
+    split = Split(LONG[-4], 2.0)
+    provider.histories["AAPL"] = halving_history(LONG[-4], split)
+
+    result = cache.update("AAPL")
+
+    assert result.rebuilt == f"split on {LONG[-4]} (2.0 new shares per old)"
+    assert cache.latest("AAPL", 100) == provider.histories["AAPL"].candles
+    assert cache.events("AAPL")[1] == [split]
+
+
+def test_a_split_the_cache_has_doesnt_rebuild_again(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    provider.now = AFTER_CLOSE - timedelta(days=1)
+    split = Split(LONG[-4], 2.0)
+    provider.histories["AAPL"] = halving_history(LONG[-4], split)
+    cache.update("AAPL")
+    provider.now = AFTER_CLOSE
+
+    assert cache.update("AAPL") == UpdateResult(1, None, True)
+
+
+@pytest.mark.parametrize("file", ["events.csv", "listing.json", "candles.csv"])
+def test_an_interrupted_rebuild_for_a_late_split_is_redone(
+    cache: StockCache,
+    provider: FakeProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    file: str,
+) -> None:
+    provider.now = AFTER_CLOSE
+    provider.histories["AAPL"] = halving_history(LONG[-4])
+    cache.update("AAPL")
+    split = Split(LONG[-4], 2.0)
+    provider.histories["AAPL"] = halving_history(LONG[-4], split)
+    swap = os.replace
+
+    def crash(source: Path, target: Path) -> None:
+        if target.name == file:
+            raise OSError("killed")
+        swap(source, target)
+
+    monkeypatch.setattr(stock_cache.os, "replace", crash)
+    with pytest.raises(OSError):
+        cache.update("AAPL")
+    monkeypatch.setattr(stock_cache.os, "replace", swap)
+
+    assert cache.update("AAPL").rebuilt is not None
+    assert cache.latest("AAPL", 100) == provider.histories["AAPL"].candles
+    assert cache.events("AAPL")[1] == [split]
