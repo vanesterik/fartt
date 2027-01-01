@@ -759,3 +759,57 @@ def test_a_fill_on_the_split_session_is_shown_as_recorded() -> None:
 
     (held,) = result.open
     assert (held.shares, held.entry, held.stop, held.target) == (20, 60.0, 58.0, 68.0)
+
+
+def closed_big(exit_day: date) -> Exit:
+    """BIG sold at its fill price on `exit_day`."""
+    return exit_line(1, session=exit_day, price=600.0, value=6000.0, pnl=-7.2)
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_a_stock_without_cached_prices_is_named_when_a_day_needs_it(
+    closed: bool,
+) -> None:
+    # @AC1
+    exits = [closed_big(date(2026, 11, 4))] if closed else []
+
+    result = portfolio([call(1)], fills=[BIG], exits=exits, candles={"ASML.AS": []})
+
+    assert result.unpriced == ["ASML.AS"]
+
+
+def test_a_rate_without_cached_prices_is_named() -> None:
+    # @AC1
+    fill = fill_line(1, rate=1.16, value=round(1200 / 1.16, 2))
+    candles = {"AAPL": history(US_DAYS), "EURUSD=X": []}
+
+    result = portfolio([us_call(1)], fills=[fill], candles=candles)
+
+    assert result.unpriced == ["EURUSD=X"]
+
+
+def test_prices_no_valuation_day_needs_are_not_named() -> None:
+    # Sold on the day it was bought, or sold by the last reset.
+    same_day = closed_big(BIG.session)
+    earlier = closed_big(date(2026, 11, 4))
+    reset = reset_line(session=date(2026, 11, 4))
+
+    first = portfolio([call(1)], fills=[BIG], exits=[same_day], candles={})
+    second = portfolio([call(1)], fills=[BIG], exits=[earlier], candles={}, reset=reset)
+
+    assert (first.unpriced, second.unpriced) == ([], [])
+
+
+def test_a_day_not_published_yet_names_nothing() -> None:
+    # @AC5
+    fill = fill_line(1, rate=1.16, value=round(1200 / 1.16, 2))
+    candles = {
+        "AAPL": history(US_DAYS[:-1]),
+        "EURUSD=X": rates(1.14, date(2026, 11, 3)),
+    }
+
+    result = portfolio([us_call(1)], fills=[fill], candles=candles)
+
+    assert result.skipped_days == 2
+    assert result.unpriced == []
+    assert result.kill_switch.tripped is False
