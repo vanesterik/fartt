@@ -105,6 +105,8 @@ async def test_it_returns_the_facts_and_the_saved_image(tmp_path: Path) -> None:
         "sma_20": 389.5,
         "sma_50": 374.5,
         "sma_200": 299.5,
+        "rsi": 100.0,
+        "macd": {"line": 7.0, "signal": 7.0, "histogram": 0.0},
         "zones_as_of": "2026-10-29",
         "support": [],
         "resistance": [],
@@ -164,7 +166,7 @@ async def test_a_short_history_is_drawn_with_a_note(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("count", [1, 204, 205, 300])
+@pytest.mark.parametrize("count", [1, 14, 15, 33, 34, 204, 205, 300])
 async def test_the_values_equal_get_indicators(tmp_path: Path, count: int) -> None:
     # @AC4
     fake = provider(count)
@@ -176,6 +178,104 @@ async def test_the_values_equal_get_indicators(tmp_path: Path, count: int) -> No
     for name in ("sma_20", "sma_50", "sma_200"):
         block = content[name]
         assert facts[name] == (block["value"] if block else None)
+    assert facts["rsi"] == (content["rsi"]["value"] if content["rsi"] else None)
+    macd = content["macd"]
+    assert facts["macd"] == (
+        {key: macd[key] for key in ("line", "signal", "histogram")} if macd else None
+    )
+
+
+@pytest.mark.anyio
+async def test_the_momentum_doesnt_depend_on_the_count(tmp_path: Path) -> None:
+    # @AC3
+    fake = oscillating_provider()
+    content = (await call(fake, tmp_path, "get_indicators")).structured_content
+    for count in (20, 120, 500):
+        facts = answer(await call(fake, tmp_path, count=count))
+        assert facts["rsi"] == content["rsi"]["value"]
+        assert facts["macd"].items() <= content["macd"].items()
+
+
+@pytest.fixture
+def momentum(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The RSI and MACD panels of every chart drawn."""
+    given: list[list[str]] = []
+    original = server_module.draw_candlestick_chart
+
+    def spy(*arguments: Any) -> bytes:
+        given.append(arguments[6])
+        return original(*arguments)
+
+    monkeypatch.setattr(server_module, "draw_candlestick_chart", spy)
+    return given
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("cached", "panels", "reasons"),
+    [
+        (
+            14,
+            [],
+            [
+                "No RSI panel: rsi needs 15 sessions, 14 are cached.",
+                "No MACD panel: macd needs 34 sessions, 14 are cached.",
+            ],
+        ),
+        (33, ["rsi"], ["No MACD panel: macd needs 34 sessions, 33 are cached."]),
+        (34, ["rsi", "macd"], []),
+    ],
+)
+async def test_a_panel_without_enough_sessions_is_left_out(
+    tmp_path: Path,
+    momentum: list[list[str]],
+    cached: int,
+    panels: list[str],
+    reasons: list[str],
+) -> None:
+    # @AC5
+    fake = provider(cached)
+    facts = answer(await call(fake, tmp_path))
+    content = (await call(fake, tmp_path, "get_indicators")).structured_content
+
+    assert momentum == [panels]
+    assert (facts["rsi"] is None) == ("rsi" not in panels)
+    assert (facts["macd"] is None) == ("macd" not in panels)
+    assert facts["note"].count(" panel: ") == len(reasons)
+    for reason in reasons:
+        assert reason in facts["note"]
+        assert reason.split(": ", 1)[1] in content["note"]
+
+
+@pytest.mark.anyio
+async def test_a_close_that_hasnt_moved_has_no_rsi_panel(
+    tmp_path: Path, momentum: list[list[str]]
+) -> None:
+    # @AC5
+    fake = provider()
+    candles = fake.histories["ASML.AS"].candles
+    candles[-15:] = [stock_candle(c.date, 385.0) for c in candles[-15:]]
+
+    facts = answer(await call(fake, tmp_path))
+
+    assert momentum == [["macd"]]
+    assert facts["rsi"] is None
+    assert facts["macd"] is not None
+    assert (
+        "No RSI panel: rsi is undefined: the close hasn't moved in 15 sessions."
+    ) in facts["note"]
+
+
+@pytest.mark.anyio
+async def test_an_exchange_rate_has_both_panels(
+    tmp_path: Path, momentum: list[list[str]]
+) -> None:
+    # @AC6
+    facts = answer(await call(provider(), tmp_path, ticker="EURUSD=X"))
+
+    assert momentum == [["rsi", "macd"]]
+    assert facts["rsi"] is not None and facts["macd"] is not None
+    assert "no volume panel" in facts["note"]
 
 
 @pytest.mark.anyio
