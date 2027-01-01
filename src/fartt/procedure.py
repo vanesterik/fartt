@@ -189,9 +189,10 @@ STEPS: tuple[Step, ...] = (
             "A plan stores nothing: whether the trade pays at these levels is "
             "evidence, not yet a view.\n"
             "- Read the room first: `kill_switch.tripped`, `limits.room` and "
-            "`totals.free_cash`. If the kill switch is tripped, `limits.room` "
-            "is 0 or the free cash can't pay for a position, carry on with the analysis "
-            "and report it; step 8 records nothing for a buy.\n"
+            "`totals.free_cash`. If the kill switch is tripped or unknown "
+            "(`tripped` is null), `limits.room` is 0 or the free cash can't pay "
+            "for a position, carry on with the analysis; step 8 records nothing "
+            "for a buy.\n"
             "- Then try a plan from the evidence of step 5, never from your "
             "own idea of prices: the entry at the top of the nearest support "
             "zone (or the last close when it's inside that zone), the stop "
@@ -518,7 +519,7 @@ reward-to-risk, also after the one adjustment; name the limit and the value). \
 A `pass` is scored as "won't beat IWDA.AS", so the kinds must be told apart \
 later.
 - If the evidence favours a buy but there's no room in the portfolio (the kill \
-switch tripped, the open-position limit reached, or not enough free cash), \
+switch tripped or unknown, the open-position limit reached, or not enough free cash), \
 record nothing: it's about the portfolio, not the stock. The report says which \
 limit.
 - If `weekly` is null (a recent listing), a `buy` is still possible, but the \
@@ -662,8 +663,9 @@ _CHECKIN_DETAILS = (
         "reason and P&L."
     ),
     (
-        "total value, cash, free cash, drawdown from the peak, the kill switch and "
-        "the room left."
+        "total value, cash, free cash, drawdown from the peak, the kill switch "
+        "(tripped, not tripped, or unknown when `tripped` is null, with the "
+        "`note`) and the room left."
     ),
     (
         "one line per market. It changed when `since` equals `based_on`: the new "

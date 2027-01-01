@@ -1107,3 +1107,11 @@ def test_unread_press_releases_are_reported_and_the_checkin_goes_on() -> None:
         text
     )
     assert "Press releases not read: FFF.BR" in text
+
+
+def test_an_unknown_kill_switch_leaves_no_room_and_is_reported() -> None:
+    # @AC3
+    rules = " ".join(analysis_prompt("ASML.AS").split())
+    assert "kill switch is tripped or unknown (`tripped` is null)" in step_text(6)
+    assert "the kill switch tripped or unknown, the open-position limit" in rules
+    assert "unknown when `tripped` is null, with the `note`" in checkin_prompt()
