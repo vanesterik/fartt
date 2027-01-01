@@ -37,8 +37,9 @@ AVERAGE_COLORS = {20: YELLOW_SEA, 50: HONOLULU_BLUE, 200: BLACK}
 MAX_NAME = 50
 MAX_DATES = 7
 BAND_COLORS = {"support": FOREST_GREEN, "resistance": SIGNAL_RED}
-# The least a stronger zone is darker than a weaker one on its side.
-SHADE_STEP = 0.15
+# The least a stronger zone is darker than a weaker one on its side, on a shade
+# of 0 to 1: room for three zones.
+SHADE_STEP = 0.4
 # The share of the width kept free for labels, and a label's height in pixels.
 LABEL_MARGIN = 0.16
 LABEL_HEIGHT = 18
@@ -111,13 +112,17 @@ def price_view(
 
 def band_shades(strengths: Sequence[int]) -> list[float]:
     """
-    How dark each zone of one side is: its strength as a fraction, raised where
-    needed to keep it SHADE_STEP above the next weaker zone's.
+    How dark each zone of one side is, from 0 to 1: its strength as a fraction,
+    moved where needed to keep it SHADE_STEP from the next zone's.
     """
+    ranked = sorted(set(strengths))
     shades: dict[int, float] = {}
     weaker = -SHADE_STEP
-    for strength in sorted(set(strengths)):
+    for strength in ranked:
         weaker = shades[strength] = max(strength / 100, weaker + SHADE_STEP)
+    stronger = 1 + SHADE_STEP
+    for strength in reversed(ranked):
+        stronger = shades[strength] = min(shades[strength], stronger - SHADE_STEP)
     return [shades[strength] for strength in strengths]
 
 
@@ -170,7 +175,10 @@ def draw_candlestick_chart(
     buffer = io.BytesIO()
     with _DRAWING:
         try:
-            build_figure(candles, count, averages, title, bands).savefig(  # pyright: ignore[reportUnknownMemberType] -- savefig's kwargs are untyped upstream
+            figure = build_figure(candles, count, averages, title, bands)
+            # The price panel's only patches are the bands.
+            fills = [to_rgb(p.get_facecolor()) for p in figure.axes[0].patches]
+            figure.savefig(  # pyright: ignore[reportUnknownMemberType] -- savefig's kwargs are untyped upstream
                 buffer, format="png", dpi=DPI
             )
         finally:
@@ -180,10 +188,7 @@ def draw_candlestick_chart(
     buffer.seek(0)
     small = io.BytesIO()
     with Image.open(buffer) as image:
-        # The default method turns the SMA 50's blue into the candles' green.
-        image.convert("RGB").quantize(
-            PALETTE_COLORS, method=Image.Quantize.FASTOCTREE
-        ).save(small, format="png", optimize=True)
+        _reduce(image.convert("RGB"), fills).save(small, format="png", optimize=True)
     return small.getvalue()
 
 
@@ -273,6 +278,30 @@ def _average_lines(
     return {p: SMA(closes, timeperiod=p)[-count:] for p in averages}
 
 
+def _reduce(
+    image: Image.Image, exact: Sequence[tuple[float, float, float]]
+) -> Image.Image:
+    """`image` in a palette of PALETTE_COLORS that holds the `exact` colours."""
+    # The default method turns the SMA 50's blue into the candles' green.
+    reduced = image.quantize(
+        PALETTE_COLORS - len(exact), method=Image.Quantize.FASTOCTREE
+    )
+    if not exact:
+        return reduced
+    # The reduction merges tints as close as two bands' fills, and Pillow's
+    # mapping to a given palette is only approximate, so their pixels are set here.
+    palette = reduced.getpalette() or []
+    pixels = np.asarray(image, dtype=np.int16)
+    indices = np.array(reduced)
+    for color in exact:
+        rgb = [round(part * 255) for part in color]
+        indices[(np.abs(pixels - rgb) <= 1).all(axis=-1)] = len(palette) // 3
+        palette += rgb
+    result = Image.fromarray(indices)
+    result.putpalette(palette)
+    return result
+
+
 def _tint(color: str, share: float) -> tuple[float, float, float]:
     """`color` mixed with white, opaque so overlaps don't add up."""
     red, green, blue = (1 - (1 - part) * share for part in to_rgb(color))
@@ -296,7 +325,7 @@ def _draw_bands(price: Any, view: PriceView, session: date) -> None:
         ]
         shades = band_shades([band.strength for band, _ in mine])
         for (band, centre), shade in zip(mine, shades, strict=True):
-            fill = _tint(color, 0.05 + 0.3 * shade)
+            fill = _tint(color, 0.08 + 0.35 * shade)
             price.axhspan(
                 band.low,
                 band.high,

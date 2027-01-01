@@ -4,6 +4,7 @@ import random
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from typing import cast
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -196,12 +197,63 @@ def test_the_stronger_band_is_darker_and_every_band_has_an_edge() -> None:
         assert sum(patch.get_edgecolor()[:3]) < sum(patch.get_facecolor()[:3]) - 0.3
 
 
+@pytest.mark.parametrize("count", [20, 120, 500])
+@pytest.mark.parametrize(
+    ("supports", "resistances"),
+    [
+        ((41, 58, 77), (57, 74, 92)),
+        ((57, 74, 92), (41, 58, 77)),
+        ((0, 1, 2), (98, 99, 100)),
+        ((98, 99, 100), (0, 1, 2)),
+        ((40, 51, 51), (74, 75, 92)),
+        ((30, 31, 90), (10, 55, 56)),
+    ],
+)
+def test_unequal_bands_of_a_side_differ_visibly_in_the_png(
+    count: int, supports: tuple[int, ...], resistances: tuple[int, ...]
+) -> None:
+    # @AC3
+    candles = walk(800)
+    last = candles[-1].close
+    bands = [
+        Band("support", last * (0.97 - 0.03 * i), last * (0.99 - 0.03 * i), s, True)
+        for i, s in enumerate(supports)
+    ] + [
+        Band("resistance", last * (1.01 + 0.03 * i), last * (1.03 + 0.03 * i), s, True)
+        for i, s in enumerate(resistances)
+    ]
+    price = build_figure(candles, count, AVERAGES, "Zones", bands).axes[0]
+    fills = [
+        tuple(round(part * 255) for part in p.get_facecolor()[:3])
+        for p in price.patches
+    ]
+    png = draw_candlestick_chart(candles, count, AVERAGES, "Zones", bands)
+    with Image.open(io.BytesIO(png)) as image:
+        counted = cast(
+            "list[tuple[int, tuple[int, int, int]]]",
+            image.convert("RGB").getcolors(100_000),
+        )
+    for fill in fills:
+        # The PNG holds the fill itself, at least as wide as the band's label.
+        assert sum(n for n, color in counted if color == fill) > 1000, fill
+    for (one, first), (other, second) in itertools.permutations(
+        zip(bands, fills, strict=True), 2
+    ):
+        if one.side == other.side and one.strength > other.strength:
+            assert sum(second) - sum(first) >= 40
+
+
 def test_shades_follow_the_strength_a_step_apart() -> None:
     # @AC3
     assert band_shades([76, 30]) == [0.76, 0.3]
-    assert band_shades([71, 70, 72]) == pytest.approx(
-        [0.7 + SHADE_STEP, 0.7, 0.7 + 2 * SHADE_STEP]
+    assert band_shades([12, 10, 11]) == pytest.approx(
+        [0.1 + 2 * SHADE_STEP, 0.1, 0.1 + SHADE_STEP]
     )
+    # Strong zones make room below rather than grow ever darker.
+    assert band_shades([71, 70, 72]) == pytest.approx(
+        [1 - SHADE_STEP, 1 - 2 * SHADE_STEP, 1]
+    )
+    assert band_shades([100, 100, 99]) == pytest.approx([1, 1, 1 - SHADE_STEP])
     assert band_shades([50, 50]) == [0.5, 0.5]
     assert band_shades([0]) == [0]
     assert band_shades([]) == []
