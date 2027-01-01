@@ -54,6 +54,7 @@ from fartt.trade_plan import CENTS, PlanRefused, TradePlan, leg_costs
 # How many of the most recent exits the portfolio lists.
 MAX_RECENT = 5
 DISTANCE_DECIMALS = 4
+SHARE_DECIMALS = 4
 
 
 class Market(NamedTuple):
@@ -118,10 +119,12 @@ class Holding(BaseModel):
     id: int = Field(description="The call's id.")
     ticker: str = Field(description="The stock.")
     currency: str = Field(description="The currency its prices are in.")
-    shares: int = Field(description="Shares held.")
-    entry: float = Field(description="The fill price.")
-    stop: float = Field(description="The plan's stop.")
-    target: float = Field(description="The plan's target.")
+    shares: float = Field(
+        description="Shares held now, after any split since the fill; can hold a fraction."
+    )
+    entry: float = Field(description="The fill price, split-adjusted.")
+    stop: float = Field(description="The plan's stop, split-adjusted.")
+    target: float = Field(description="The plan's target, split-adjusted.")
     last_close: float = Field(description="The newest cached close.")
     based_on: date = Field(description="That close's session.")
     rate: float | None = Field(
@@ -375,6 +378,7 @@ def _hold(
     shares = _shares_now(fill, splits)
     entry = _price_now(fill.price, fill.session, splits)
     stop = _price_now(plan.stop, plan.based_on, splits)
+    target = _price_now(plan.target, plan.based_on, splits)
     warnings: list[str] = []
     if candles:
         last_session = candles[-1].date
@@ -417,20 +421,20 @@ def _hold(
         id=decision.id,
         ticker=decision.ticker,
         currency=decision.currency,
-        shares=fill.shares,
-        entry=fill.price,
-        stop=plan.stop,
-        target=plan.target,
+        shares=round(shares, SHARE_DECIMALS),
+        entry=entry,
+        stop=stop,
+        target=target,
         last_close=close,
         based_on=last_session,
         rate=rate,
         value=value,
         dividends=dividends,
         unrealised_pnl=_cents(value + dividends - fill.value - fill.costs.total),
-        to_stop=round((close - plan.stop) / close, DISTANCE_DECIMALS),
-        to_stop_atr=in_atr(close - plan.stop),
-        to_target=round((plan.target - close) / close, DISTANCE_DECIMALS),
-        to_target_atr=in_atr(plan.target - close),
+        to_stop=round((close - stop) / close, DISTANCE_DECIMALS),
+        to_stop_atr=in_atr(close - stop),
+        to_target=round((target - close) / close, DISTANCE_DECIMALS),
+        to_target_atr=in_atr(target - close),
         sessions_held=max(
             len(sessions_in_range(decision.exchange, fill.session, last_session)) - 1,
             0,

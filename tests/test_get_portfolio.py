@@ -368,3 +368,21 @@ async def test_a_split_changes_neither_the_total_nor_the_recorded_fill(
     (earlier,) = recorded.structured_content["decisions"]
     assert entry["position"]["fill"] == earlier["position"]["fill"]
     assert entry["position"]["fill"]["price"] == ENTRY
+
+
+@pytest.mark.anyio
+async def test_a_split_position_is_shown_in_todays_prices(tmp_path: Path) -> None:
+    # @AC3
+    provider = fake(FILLED)
+    cache = cache_for(provider, tmp_path)
+    (call_,) = seed(cache, planned_call(B))
+    assert call_.plan is not None
+    await get_portfolio(cache)
+    split_ten_for_one(provider)
+
+    (held,) = (await get_portfolio(cache))["open"]
+
+    assert held["shares"] == call_.plan.shares * 10
+    assert (held["entry"], held["stop"], held["target"]) == (10.0, 9.5, 11.5)
+    assert held["to_stop"] == round((10.2 - 9.5) / 10.2, 4)
+    assert held["to_target"] == round((11.5 - 10.2) / 10.2, 4)
