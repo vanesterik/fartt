@@ -343,7 +343,11 @@ class Reset(BaseModel):
     )
     peak: float = Field(description="The peak the switch tripped against, in EUR.")
     drawdown: float = Field(description="(peak − total_value) / peak at the reset.")
-    tripped_on: date = Field(description="The session the switch tripped on.")
+    tripped_on: date | None = Field(
+        description=(
+            "The session the switch tripped on; null when it was reset while unknown."
+        )
+    )
     note: str | None = Field(
         default=None, max_length=200, description="The operator's note, if any."
     )

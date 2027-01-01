@@ -278,6 +278,12 @@ class Portfolio(BaseModel):
             "reset's session without one since, null without either."
         )
     )
+    newest_unpriced: date | None = Field(
+        description=(
+            "The newest valuation day that needs a price of `unpriced`; null "
+            "without any."
+        )
+    )
 
 
 def _cents(value: float) -> float:
@@ -564,6 +570,7 @@ class _Watch(NamedTuple):
     drawdown_at_trip: float | None
     newest: date | None
     unpriced: list[str]
+    newest_unpriced: date | None
 
 
 def _watch(
@@ -583,7 +590,8 @@ def _watch(
     how many of those days were skipped; the first day whose value is at
     or below the running peak less `threshold`, with its drawdown; the
     newest day valued; and the tickers without any cached candles that a
-    day needs (`_unpriced_on`), whose days are skipped too.
+    day needs (`_unpriced_on`), whose days are skipped too, with the newest
+    such day.
 
     """
     sessions: dict[str, set[date]] = {}
@@ -603,12 +611,14 @@ def _watch(
     newest = peak_session
     skipped = 0
     unpriced: dict[str, None] = {}
+    newest_unpriced: date | None = None
     tripped_on: date | None = None
     drawdown_at_trip: float | None = None
     for day in sorted(d for d in days if d > after):
         missing = _unpriced_on(day, held, market)
         if missing:
             unpriced.update(dict.fromkeys(missing))
+            newest_unpriced = day
             skipped += 1
             continue
         value = _value_on(day, held, starting_capital, market, costs, sessions)
@@ -629,6 +639,7 @@ def _watch(
         drawdown_at_trip,
         newest,
         list(unpriced),
+        newest_unpriced,
     )
 
 
@@ -758,6 +769,7 @@ def calculate_portfolio(
             room=max(limits.max_open_positions - len(holdings) - len(waiting), 0),
         ),
         newest_valuation=watch.newest,
+        newest_unpriced=watch.newest_unpriced,
     )
 
 

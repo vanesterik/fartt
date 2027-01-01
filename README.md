@@ -92,7 +92,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 - **The market indices, the volatility threshold and the sector funds** are in `assets/market.toml`. Restart the session after changing them.
 - **The screen's thresholds** are in `assets/screen.toml`. Restart the session after changing them.
 - **The dates of rate decisions and US figures** are in `assets/events.toml`. Every month or so, compare them with the page listed for each kind, correct them, set `checked` to that day and commit. A change takes effect at once. The dates run to the end of 2027; extend them, and `through`, when the 2028 calendars are out.
-- **After the kill switch trips,** run `get_portfolio` in a session first, then `task reset-kill-switch -- --note "why"` in a shell.
+- **After the kill switch trips,** run `get_portfolio` in a session first, then `task reset-kill-switch -- --note "why"` in a shell. If it says the switch can't be judged because prices are missing and `get_portfolio` can't get them back, `task reset-kill-switch -- --accept-unknown --note "why"` resets it anyway.
 - **Prices** come from Yahoo Finance through [yfinance](https://github.com/ranaroussi/yfinance): daily, delayed and unofficial.
 
 ## Finding your way around
