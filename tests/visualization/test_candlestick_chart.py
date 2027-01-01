@@ -10,15 +10,21 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import talib
+from matplotlib.colors import to_hex
 from PIL import Image
 
 from fartt.data import Candle
 from fartt.visualization.candlestick_chart import (
     BAND_COLORS,
+    PLAN_COLORS,
     SHADE_STEP,
     Band,
+    CallMarks,
+    Mark,
+    PlanLines,
     band_shades,
     build_figure,
+    call_title,
     chart_title,
     draw_candlestick_chart,
     price_view,
@@ -367,3 +373,140 @@ def test_the_panels_keep_sharing_their_dates_with_bands() -> None:
 def test_labels_are_spread(centres: list[float], expected: list[float]) -> None:
     # @AC4
     assert spread_labels(centres, 10.0, 0.0, 100.0) == expected
+
+
+def called(candles: list[Candle], ago: int, exit_ago: int | None = None) -> CallMarks:
+    """A call `ago` sessions back, filled the next session, its plan beyond the candles."""
+    close = candles[-1 - ago].close
+    plan = PlanLines(
+        max(c.high for c in candles) * 1.3, close, min(c.low for c in candles) * 0.8
+    )
+    fill = Mark(candles[-ago].date, close) if ago else None
+    exit = None if exit_ago is None else Mark(candles[-1 - exit_ago].date, plan.stop)
+    return CallMarks(candles[-1 - ago].date, plan, fill, exit, "stop")
+
+
+def test_a_call_is_drawn_from_its_session_on() -> None:
+    # @AC1 @AC5
+    candles = walk(400)
+    call = called(candles, 30, exit_ago=10)
+    assert call.plan is not None
+    figure = build_figure(candles, 120, AVERAGES, "Call", crowded(candles), call)
+    price = figure.axes[0]
+    session, *plan = price.get_lines()[len(AVERAGES) :]
+    assert list(session.get_xdata()) == [89, 89]
+    assert session.get_linestyle() == ":"
+    low, high = price.get_ylim()
+    edge = price.get_xlim()[1]
+    for line, value, color in zip(plan, call.plan, PLAN_COLORS.values(), strict=True):
+        assert list(line.get_xdata()) == [89, edge]
+        assert list(line.get_ydata()) == [value, value]
+        assert line.get_color() == color
+        assert low < value < high
+    assert call.fill is not None and call.exit is not None
+    fill, exit = price.collections[-2:]
+    assert [tuple(m.get_offsets()[0]) for m in (fill, exit)] == [
+        (90, call.fill.price),
+        (109, call.exit.price),
+    ]
+    assert len(fill.get_paths()[0]) != len(exit.get_paths()[0])
+    texts = [t.get_text() for t in price.texts]
+    assert f"Zones as of {call.session.isoformat()}" in texts
+    assert texts[-4:] == [
+        f"Target {call.plan.target:g}",
+        f"Entry {call.plan.entry:g}",
+        f"Stop {call.plan.stop:g}",
+        "Exit: stop",
+    ]
+    legend = price.get_legend()
+    assert legend is not None
+    assert [t.get_text() for t in legend.get_texts()][-1] == "Fill"
+
+
+@pytest.mark.parametrize(
+    ("count", "ago", "exit_ago"),
+    [
+        (20, 0, None),
+        (20, 19, 0),
+        (21, 20, 20),
+        (120, 60, 0),
+        (120, 119, 60),
+        (500, 60, 58),
+    ],
+)
+@pytest.mark.parametrize("scale", [1.0, 120.0])
+def test_the_labels_of_a_plan_stay_left_of_the_call_and_inside_the_panel(
+    count: int, ago: int, exit_ago: int | None, scale: float
+) -> None:
+    # @AC1
+    candles = [
+        Candle(c.date, *(p * scale for p in c[1:5]), c.volume) for c in walk(800)
+    ]
+    call = called(candles, ago, exit_ago)
+    figure = build_figure(candles, count, AVERAGES, "Call", crowded(candles), call)
+    price = figure.axes[0]
+    figure.canvas.draw()
+    panel = price.get_window_extent()
+    boxes = {
+        t.get_text().split()[0]: t.get_bbox_patch().get_window_extent()  # type: ignore[union-attr]
+        for t in price.texts
+        if t.get_bbox_patch() is not None
+    }
+    x = price.transData.transform((count - 1 - ago, 0))[0]
+    plan = [boxes[name] for name in ("Target", "Entry", "Stop")]
+    for box in plan:
+        assert panel.x0 <= box.x0 and box.x1 <= x
+    for upper, lower in itertools.pairwise(plan):
+        assert lower.y1 <= upper.y0
+    if exit_ago is not None:
+        box = boxes["Exit:"]
+        assert panel.y0 <= box.y0 and box.y1 <= panel.y1
+        assert box.y0 > boxes["Stop"].y1 or box.x0 > x
+        last = price.transData.transform((count - 0.5, 0))[0]
+        assert panel.x0 <= box.x0 and box.x1 <= last
+
+
+def test_a_new_calls_lines_have_length_without_any_bands() -> None:
+    # @AC1
+    candles = walk(400)
+    price = build_figure(candles, 120, AVERAGES, "Call", [], called(candles, 0)).axes[0]
+    left, right = price.get_xlim()
+    assert right - 119 > 0.15 * (right - left)
+
+
+def test_a_pass_only_marks_its_session() -> None:
+    # @AC6
+    candles = walk(400)
+    call = CallMarks(candles[-31].date)
+    plain = build_figure(candles, 120, AVERAGES, "T").axes[0]
+    price = build_figure(candles, 120, AVERAGES, "T", [], call).axes[0]
+    (session,) = price.get_lines()[len(AVERAGES) :]
+    assert list(session.get_xdata()) == [89, 89]
+    assert price.texts[:] == []
+    assert price.get_xlim() == plain.get_xlim()
+    assert price.get_ylim() == plain.get_ylim()
+
+
+def test_the_fullest_chart_keeps_its_size_and_colors() -> None:
+    # @AC1
+    candles = walk(800)
+    for count, ago in ((41, 20), (120, 60), (500, 60)):
+        call = called(candles, ago, 0)
+        png = draw_candlestick_chart(
+            candles, count, AVERAGES, "Call", crowded(candles), call
+        )
+        assert len(png) < 60_000
+        with Image.open(io.BytesIO(png)) as image:
+            colors = [c for _, c in image.convert("RGB").getcolors(1000) or []]
+        for name in PLAN_COLORS.values():
+            wanted = tuple(int(to_hex(name)[i : i + 2], 16) for i in (1, 3, 5))
+            assert min(max(abs(a - b) for a, b in zip(wanted, c)) for c in colors) <= 5
+
+
+def test_the_title_of_a_call() -> None:
+    day = date(2026, 12, 8)
+    title = call_title("ASML.AS", 12, "buy", day, stale=False)
+    assert title == "ASML.AS · call 12 · buy · 2026-12-08"
+    assert call_title("ASML.AS", 12, "pass", day, stale=True) == (
+        "ASML.AS · call 12 · pass · 2026-12-08 [STALE]"
+    )
