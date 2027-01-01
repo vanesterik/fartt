@@ -182,8 +182,10 @@ from fartt.sector_strength import (
 from fartt.stock_cache import NoHistory, StockCache, UpdateResult
 from fartt.technical import (
     DECIMALS,
+    REACH_ATR,
     SLOPE_SESSIONS,
     Atr,
+    Levels,
     Macd,
     MovingAverage,
     Rsi,
@@ -222,9 +224,12 @@ from fartt.value_estimate import (
     check_assumptions,
 )
 from fartt.visualization.candlestick_chart import (
+    Band,
+    Side,
     chart_title,
     draw_candlestick_chart,
     has_volume,
+    price_view,
 )
 
 # Claude Code caps MCP tool output at about 25k tokens by default, and
@@ -280,7 +285,8 @@ INSTRUCTIONS = (
     "Indicators, trend and support/resistance zones are evidence, not "
     "signals: weigh them together. get_support_resistance's signs say which "
     "way each points (holding or breaking); they aren't summed into a verdict. "
-    "render_chart draws a ticker's candles, moving averages and volume: the "
+    "render_chart draws a ticker's candles, moving averages, support and "
+    "resistance zones and volume: the "
     "operator opens the image at path, and you use it to check your reading of "
     "the numbers, never a signal of its own. "
     "get_market_regime says whether the US and the European market are "
@@ -474,6 +480,12 @@ class QuoteResult(BaseModel):
     )
 
 
+class ChartZone(BaseModel):
+    low: float = Field(description="The zone's lowest price.")
+    high: float = Field(description="The zone's highest price.")
+    strength: int = Field(description="0-100, as get_support_resistance gives it.")
+
+
 class ChartResult(BaseModel):
     ticker: str = Field(description="The ticker, in Yahoo's format.")
     name: str = Field(description="The company's name.")
@@ -487,6 +499,12 @@ class ChartResult(BaseModel):
     sma_20: float | None = Field(description="The last SMA 20, null if not drawn.")
     sma_50: float | None = Field(description="The last SMA 50, null if not drawn.")
     sma_200: float | None = Field(description="The last SMA 200, null if not drawn.")
+    support: list[ChartZone] = Field(
+        description="get_support_resistance's support zones, nearest first."
+    )
+    resistance: list[ChartZone] = Field(
+        description="get_support_resistance's resistance zones, nearest first."
+    )
     is_current: bool = Field(
         description=(
             "True when end is the exchange's most recently closed session. "
@@ -494,7 +512,9 @@ class ChartResult(BaseModel):
         )
     )
     warning: str | None = Field(description="What's stale, if anything.")
-    note: str | None = Field(description="What's missing from the chart, if anything.")
+    note: str | None = Field(
+        description="What's missing from the chart or unusual, if anything."
+    )
 
 
 class IndicatorsResult(BaseModel):
@@ -2925,8 +2945,40 @@ def _save_chart(charts_dir: Path, ticker: str, png: bytes) -> Path:
     return path
 
 
+def _levels(
+    tool: str, cache: StockCache, listing: Listing, candles: list[Candle]
+) -> Levels:
+    """
+    The zones of a ticker on its whole cached history, as both
+    get_support_resistance and render_chart give them.
+
+    """
+    try:
+        dividends, _ = cache.events(listing.ticker)
+    except CACHE_ERRORS as error:
+        raise _cache_error(tool, listing.ticker, error) from error
+    return calculate_levels(
+        candles,
+        listing.exchange,
+        frozenset(dividend.date for dividend in dividends),
+    )
+
+
+def _bands(side: Side, zones: list[Zone]) -> list[Band]:
+    """The zones to draw; the axis stretches for those within REACH_ATR."""
+    return [
+        Band(side, z.low, z.high, z.strength, abs(z.distance_atr) <= REACH_ATR)
+        for z in zones
+    ]
+
+
 def _chart_note(
-    drawn: list[Candle], count: int, cached: int, undrawn: list[int]
+    drawn: list[Candle],
+    count: int,
+    cached: int,
+    undrawn: list[int],
+    zones: str | None,
+    off_chart: list[Band],
 ) -> str | None:
     """What the chart lacks of what was asked for, None when nothing."""
     notes: list[str] = []
@@ -2940,6 +2992,12 @@ def _chart_note(
     ]
     if not has_volume(drawn):
         notes.append("There is no volume for these sessions, so no volume panel.")
+    if zones:
+        notes.append(zones)
+    notes += [
+        f"The {band.side} zone {band.low:g}-{band.high:g} is off the chart."
+        for band in off_chart
+    ]
     return " ".join(notes) or None
 
 
@@ -3519,7 +3577,8 @@ def build_server(
     ) -> list[str | Image]:
         """
         Draw a ticker's newest closed daily sessions as one image: candles, the
-        SMA 20, 50 and 200, and volume below. Returns the facts as JSON and the
+        SMA 20, 50 and 200, get_support_resistance's zones as bands (support
+        green, resistance red, a stronger one darker), and volume below. Returns the facts as JSON and the
         image, and saves it at path for the operator to open. Use it to check
         your reading of the numbers; it isn't a signal of its own.
         """
@@ -3535,10 +3594,16 @@ def build_server(
         }
         values = {p: block.value if block else None for p, block in averages.items()}
         drawn = candles[-count:]
+        lines = [period for period, block in averages.items() if block]
+        levels = _levels("render_chart", cache, listing, candles)
+        bands = [
+            *_bands("support", levels.support),
+            *_bands("resistance", levels.resistance),
+        ]
         png = draw_candlestick_chart(
             candles,
             count,
-            [period for period, block in averages.items() if block],
+            lines,
             chart_title(
                 ticker,
                 listing.name,
@@ -3546,6 +3611,7 @@ def build_server(
                 drawn[-1].date,
                 stale=not is_current,
             ),
+            bands,
         )
         path = _save_chart(charts_dir, ticker, png)
         logger.info(
@@ -3564,6 +3630,14 @@ def build_server(
             sma_20=values[20],
             sma_50=values[50],
             sma_200=values[200],
+            support=[
+                ChartZone(low=z.low, high=z.high, strength=z.strength)
+                for z in levels.support
+            ],
+            resistance=[
+                ChartZone(low=z.low, high=z.high, strength=z.strength)
+                for z in levels.resistance
+            ],
             is_current=is_current,
             warning=warning,
             note=_chart_note(
@@ -3571,6 +3645,8 @@ def build_server(
                 count,
                 len(candles),
                 [period for period, block in averages.items() if not block],
+                levels.note,
+                price_view(candles, count, lines, bands).off_chart,
             ),
         )
         return [result.model_dump_json(), Image(data=png, format="png")]
@@ -3593,15 +3669,7 @@ def build_server(
             "get_support_resistance", cache, ticker, sys.maxsize
         )
         ticker = listing.ticker
-        try:
-            dividends, _ = cache.events(ticker)
-        except CACHE_ERRORS as error:
-            raise _cache_error("get_support_resistance", ticker, error) from error
-        levels = calculate_levels(
-            candles,
-            listing.exchange,
-            frozenset(dividend.date for dividend in dividends),
-        )
+        levels = _levels("get_support_resistance", cache, listing, candles)
         logger.info(
             f"get_support_resistance {ticker}: {len(candles)} sessions, "
             f"current={is_current}"

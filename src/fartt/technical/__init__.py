@@ -11,7 +11,13 @@ from fartt.technical.indicators import (
     calculate_indicators,
     moving_average,
 )
-from fartt.technical.levels import Levels, Sign, Zone, calculate_levels
+from fartt.technical.levels import (
+    REACH_ATR,
+    Levels,
+    Sign,
+    Zone,
+    calculate_levels,
+)
 from fartt.technical.regime import (
     SESSIONS_PER_YEAR,
     SMA_PERIOD,
@@ -33,6 +39,7 @@ from fartt.technical.trend import (
 
 __all__ = [
     "DECIMALS",
+    "REACH_ATR",
     "SESSIONS_PER_YEAR",
     "SLOPE_SESSIONS",
     "SMA_PERIOD",
