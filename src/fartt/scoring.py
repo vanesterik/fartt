@@ -18,6 +18,10 @@ horizon rescales both ends alike), and nothing after `horizon_ends` is read.
 A `buy` is right when the excess return is above 0, a `pass` when it's 0 or
 below.
 
+A close that was never published (its session is before `awaited`, see
+`late_sessions`) is replaced by the last close before it, for the stock and
+for the benchmark; dividends then count from and up to the closes used.
+
 A closed paper position is scored as a trade: its return is the exit's P&L
 (EUR, after both legs' costs, dividends included) over what went in, the
 fill's value plus the buy leg's costs. The benchmark runs from its close on
@@ -51,6 +55,7 @@ from fartt.journal import (
     PlanScore,
     Score,
 )
+from fartt.late_sessions import last_before
 
 # How far back a rate may come from when Yahoo has no FX candle on the day.
 RATE_LOOKBACK_DAYS = 5
@@ -79,28 +84,35 @@ def score_call(
     benchmark: Sequence[Candle],
     rates: Sequence[Candle] | None,
     scored_at: datetime,
+    awaited: date = date.min,
+    benchmark_awaited: date = date.min,
 ) -> Score:
     """
     Score `decision` from the stock's cached `candles` and `dividends`, the
     benchmark's cached candles and, for a stock not priced in EUR, the cached
     candles of its exchange rate (`None` for a EUR stock). Raises
-    `Unscorable` naming the close or rate that's missing.
+    `Unscorable` naming the close or rate that's missing. `awaited` and
+    `benchmark_awaited` are each ticker's `late_sessions.awaited_from`.
 
     """
     start, benchmark_start = _scored_from(decision)
     end = decision.horizon_ends
-    start_close = _close(decision.ticker, candles, start)
-    end_close = _close(decision.ticker, candles, end)
+    first, start_close = _close(decision.ticker, candles, start, awaited)
+    last, end_close = _close(decision.ticker, candles, end, awaited)
     benchmark_end = session_on_or_before(calendar_for(BENCHMARK), end)
-    benchmark_start_close = _close(BENCHMARK, benchmark, benchmark_start)
-    benchmark_end_close = _close(BENCHMARK, benchmark, benchmark_end)
+    _, benchmark_start_close = _close(
+        BENCHMARK, benchmark, benchmark_start, benchmark_awaited
+    )
+    _, benchmark_end_close = _close(
+        BENCHMARK, benchmark, benchmark_end, benchmark_awaited
+    )
     start_rate = end_rate = None
     if rates is not None:
         start_rate = rate_on(decision.currency, rates, start)
         end_rate = rate_on(decision.currency, rates, end)
 
     paid = round(
-        sum(d.amount for d in dividends if start < d.date <= end), PRICE_DECIMALS
+        sum(d.amount for d in dividends if first < d.date <= last), PRICE_DECIMALS
     )
     stock_return = round(
         (end_close + paid) / (end_rate or 1) / (start_close / (start_rate or 1)) - 1,
@@ -142,6 +154,7 @@ def score_plan(
     exit: Exit,
     benchmark: Sequence[Candle],
     scored_at: datetime,
+    benchmark_awaited: date = date.min,
 ) -> PlanScore:
     """
     Score `decision`'s closed position from its `fill` and `exit` lines and
@@ -155,8 +168,8 @@ def score_plan(
     calendar = calendar_for(BENCHMARK)
     start = session_on_or_before(calendar, fill.session - timedelta(days=1))
     end = session_on_or_before(calendar, exit.session)
-    start_close = _close(BENCHMARK, benchmark, start)
-    end_close = _close(BENCHMARK, benchmark, end)
+    _, start_close = _close(BENCHMARK, benchmark, start, benchmark_awaited)
+    _, end_close = _close(BENCHMARK, benchmark, end, benchmark_awaited)
 
     trade_return = round(exit.pnl / (fill.value + fill.costs.total), RETURN_DECIMALS)
     benchmark_return = round(end_close / start_close - 1, RETURN_DECIMALS)
@@ -180,10 +193,21 @@ def score_plan(
     )
 
 
-def _close(ticker: str, candles: Sequence[Candle], day: date) -> float:
-    for candle in candles:
-        if candle.date == day:
-            return round(candle.close, PRICE_DECIMALS)
+def closes_carried(candles: Sequence[Candle], *legs: Leg) -> list[date]:
+    """The sessions of `legs` scored on an earlier close: never published."""
+    cached = {candle.date for candle in candles}
+    return [leg.session for leg in legs if leg.session not in cached]
+
+
+def _close(
+    ticker: str, candles: Sequence[Candle], day: date, awaited: date
+) -> tuple[date, float]:
+    """`day`'s close, or the last before it when `day` is before `awaited`; its session."""
+    found = next((c for c in candles if c.date == day), None)
+    if found is None and day < awaited:
+        found = last_before(candles, day)
+    if found is not None:
+        return found.date, round(found.close, PRICE_DECIMALS)
     raise Unscorable(
         ticker, f"{ticker}'s close for {day.isoformat()} isn't available yet"
     )

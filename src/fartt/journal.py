@@ -171,7 +171,12 @@ class Leg(BaseModel):
     """One end of a scored horizon."""
 
     session: date = Field(description="The session, on its own exchange.")
-    close: float = Field(description="Its close, split-adjusted, as cached.")
+    close: float = Field(
+        description=(
+            "Its close, split-adjusted, as cached; the last close before it when "
+            "the provider never published the session."
+        )
+    )
     rate: float | None = Field(
         default=None,
         description=(
