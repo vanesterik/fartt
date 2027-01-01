@@ -2937,7 +2937,8 @@ def _plan_on(
     history, sized on the portfolio's total value, or a ToolError saying
     which check or limit it breaks, that the kill switch has tripped, that
     the open-position limit is reached, or that it doesn't fit the free
-    cash, in that order.
+    cash, in that order. Before all of them, no plan is made while the
+    session of a split the candles are rescaled for hasn't closed.
     record_decision plans on the snapshot it stamps the call with, so the
     call and its plan are one session.
 
@@ -2945,6 +2946,15 @@ def _plan_on(
     listing, candles = snapshot.listing, snapshot.candles
     ticker = listing.ticker
     totals = portfolio.totals
+    for split in cache.events(ticker)[1]:
+        # Its candles are already rescaled for it, but a plan based on them
+        # would have it applied again once its session counts.
+        if split.date > candles[-1].date:
+            raise ToolError(
+                f"{ticker} splits on {split.date.isoformat()} ({split.ratio:g} "
+                "new shares per old) and that session hasn't closed: plan again "
+                "after its close. Nothing was recorded."
+            )
     atr = calculate_indicators(candles).atr
     rate, rate_session, rate_is_current = None, None, True
     pair = fx_pair(listing.currency)

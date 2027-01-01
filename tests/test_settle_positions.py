@@ -5,11 +5,12 @@ from typing import Any
 
 import pytest
 
-from fartt.data import Candle, History, Split, session_after
+from fartt.data import Candle, History, Split, YFinanceProvider, session_after
 from fartt.journal import BenchmarkClose, DecisionDraft
 from fartt.server import server as server_module
 from fartt.stock_cache import StockCache
 from fartt.trade_plan import leg_costs
+from tests.data.test_yfinance_provider import FakeTicker, frame
 from tests.fakes import RISK_CONFIG, FakeProvider, buy_plan, decision_draft
 from tests.test_server import (
     AAPL,
@@ -398,6 +399,60 @@ async def test_running_plans_are_shown_in_todays_prices_after_a_split(
         plan.shares * 10,
     )
     assert listed["reserved"] == round(plan.position_value + plan.costs.buy.total, 2)
+
+
+def yahoo(
+    now: list[datetime],
+    until: date,
+    ratio: float = 1.0,
+) -> YFinanceProvider:
+    """
+    The real provider, whose Yahoo has ASML.AS up to `until`,
+    split `ratio` for 1 on that day when it isn't 1, every row rescaled.
+
+    """
+    dip = {after(B, 2): (101.0, 102.0, 99.5, 101.0)}
+    rows = [
+        (
+            c.date.isoformat(),
+            [*(p / ratio for p in c[1:5]), c.close / ratio, c.volume, 0.0,
+             ratio if c.date == until and ratio != 1.0 else 0.0],
+        )
+        for c in asml(dip).candles
+        if c.date <= until
+    ]  # fmt: skip
+    ticker = FakeTicker(
+        frame(rows, "Europe/Amsterdam"),
+        info={"currency": "EUR", "quoteType": "EQUITY", "longName": "ASML"},
+    )
+    return YFinanceProvider(ticker_factory=lambda _: ticker, clock=lambda: now[0])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("hour", [10, 21])  # The split day's session, and after it
+async def test_a_run_on_the_split_day_settles_as_one_after_the_close(
+    tmp_path: Path, hour: int
+) -> None:
+    # @AC4 @AC6: Yahoo rescales its history while the split's session is open.
+    now = [datetime.combine(after(B, 3), time(21, 0), UTC)]
+    cache = StockCache(yahoo(now, after(B, 3)), tmp_path, clock=lambda: now[0])
+    # One position open since B+2, one order waiting from B+4.
+    seed(cache, planned_call(B), planned_call(after(B, 3)))
+    await settle_positions(cache)
+    (fill,) = lines(cache, "fill")
+    now[0] = datetime.combine(after(B, 6), time(hour, 0), UTC)
+    cache = StockCache(yahoo(now, after(B, 6), 10.0), tmp_path, clock=lambda: now[0])
+
+    content = (await settle_positions(cache)).structured_content
+
+    assert (content["filled"], content["closed"], content["expired"]) == ([], [], [])
+    assert content["not_settled"] == []
+    (open_,) = content["open"]
+    assert (open_["id"], open_["stop"], open_["target"]) == (1, 9.5, 11.5)
+    (waiting,) = content["waiting"]
+    assert (waiting["id"], waiting["entry"]) == (2, 10.0)
+    assert lines(cache, "fill") == [fill]
+    assert lines(cache, "exit") == []
 
 
 @pytest.mark.anyio

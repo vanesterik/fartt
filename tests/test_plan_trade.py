@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from mcp import Client
 
-from fartt.data import Candle, History, Listing
+from fartt.data import Candle, History, Listing, Split
 from fartt.journal import DecisionDraft
 from fartt.server import build_server
 from fartt.server import server as server_module
@@ -791,3 +791,28 @@ async def test_an_unknown_switch_is_the_reason_with_all_of_yahoo_down(
     for refused in (planned, bought):
         assert refused.is_error
         assert "kill switch can't be judged" in refused.content[0].text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool", ["plan_trade", "record_decision"])
+async def test_no_plan_is_made_while_the_splits_session_is_open(
+    tmp_path: Path, tool: str
+) -> None:
+    # The candles are already rescaled for the split, and a plan based on
+    # them would have it applied a second time once it counts.
+    fake = provider()
+    fake.now = datetime(2026, 10, 30, 10, 0, tzinfo=UTC)
+    fake.histories["ASML.AS"].splits.append(Split(date(2026, 10, 30), 10.0))
+    cache = cache_for(fake, tmp_path)
+
+    if tool == "plan_trade":
+        result = await plan_trade(cache)
+    else:
+        result = await record(cache, plan=PLAN)
+
+    assert result.is_error
+    assert (
+        "ASML.AS splits on 2026-10-30 (10 new shares per old) and that session "
+        "hasn't closed: plan again after its close. Nothing was recorded."
+    ) in result.content[0].text
+    assert journal_of(cache).decisions() == []
