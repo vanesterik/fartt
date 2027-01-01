@@ -87,6 +87,8 @@ class FakeProvider:
         self.fundamentals_calls: list[str] = []
         self.events: dict[str, CompanyEvents] = {}
         self.articles: dict[str, CompanyNews] = {}
+        self.releases: dict[str, CompanyNews] = {}
+        self.releases_error: Exception | None = None
         self.screens: dict[MarketName, list[ScreenedStock]] = {}
         self.unscreenable: set[MarketName] = set()
         self.screen_calls: list[tuple[MarketName, ScreenFilters]] = []
@@ -141,6 +143,13 @@ class FakeProvider:
         ticker = normalise_ticker(ticker)
         self._check(ticker)
         return self.articles[ticker]
+
+    def press_releases(self, ticker: str) -> CompanyNews:
+        ticker = normalise_ticker(ticker)
+        self._check(ticker)
+        if self.releases_error is not None:
+            raise self.releases_error
+        return self.releases.get(ticker, CompanyNews(ticker, []))
 
     def screen(self, market: MarketName, filters: ScreenFilters) -> list[ScreenedStock]:
         self.screen_calls.append((market, filters))

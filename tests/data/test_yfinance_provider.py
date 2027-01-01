@@ -92,10 +92,10 @@ class FakeTicker:
         self._error = error
         self.calls: list[dict[str, Any]] = []
         self.news: list[dict[str, Any]] | Exception = []
-        self.news_counts: list[int] = []
+        self.news_calls: list[tuple[int, str]] = []
 
-    def get_news(self, count: int) -> list[dict[str, Any]]:
-        self.news_counts.append(count)
+    def get_news(self, count: int, tab: str) -> list[dict[str, Any]]:
+        self.news_calls.append((count, tab))
         if isinstance(self.news, Exception):
             raise self.news
         return self.news
@@ -877,7 +877,7 @@ def test_news_maps_yahoos_items() -> None:  # @AC1
         "ING Groep N.V.", [article, article._replace(summary=None)]
     )
     assert requested == ["INGA.AS"]
-    assert ticker.news_counts == [200]
+    assert ticker.news_calls == [(200, "news")]
 
 
 def test_a_publication_time_is_in_utc() -> None:  # @AC1
@@ -989,6 +989,49 @@ def test_a_404_from_the_news_list_isnt_an_unknown_ticker() -> None:  # @AC8
 
     with pytest.raises(ProviderUnavailable):
         provider.news("INGA.AS")
+
+
+def test_press_releases_are_read_as_news_is() -> None:  # @AC1
+    ticker = with_news([news_item(), {"id": "2"}, news_item(provider=None)])
+    provider, requested = provider_for(ticker)
+
+    releases = provider.press_releases(" inga.as ")
+
+    assert releases.name == "ING Groep N.V."
+    assert [(a.title, a.source) for a in releases.articles] == [
+        ("ING raises its outlook", "Reuters")
+    ]
+    assert requested == ["INGA.AS"]
+    assert ticker.news_calls == [(200, "press releases")]
+
+
+def test_a_listed_stock_without_press_releases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # @AC6
+    provider = news_answering(monkeypatch, 200, news_list([]))
+
+    assert provider.press_releases("INGA.AS") == CompanyNews("ING Groep N.V.", [])
+
+
+def test_a_failed_press_release_list_isnt_an_empty_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # @AC6
+    provider = news_answering(monkeypatch, 500, news_list([]))
+
+    with pytest.raises(ProviderUnavailable, match="press release list"):
+        provider.press_releases("INGA.AS")
+
+
+def test_press_releases_raise_what_news_raises() -> None:  # @AC6
+    unlisted, _ = provider_for(with_news([], info={}))
+    unreachable, _ = provider_for(with_news(YFRateLimitError()))
+
+    with pytest.raises(UnknownTicker):
+        unlisted.press_releases("NOPE")
+    with pytest.raises(ProviderUnavailable):
+        unreachable.press_releases("INGA.AS")
+    with pytest.raises(UnsupportedExchange):
+        unlisted.press_releases("VOD.L")
 
 
 # The screen.
