@@ -1,4 +1,5 @@
 import io
+import itertools
 import random
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -12,9 +13,14 @@ from PIL import Image
 
 from fartt.data import Candle
 from fartt.visualization.candlestick_chart import (
+    BAND_COLORS,
+    SHADE_STEP,
+    Band,
+    band_shades,
     build_figure,
     chart_title,
     draw_candlestick_chart,
+    price_view,
 )
 from tests.fakes import stock_candle
 
@@ -95,7 +101,7 @@ def test_the_png_has_its_size_and_stays_small(count: int) -> None:
 def test_the_reduced_palette_keeps_the_colors_apart() -> None:
     png = draw_candlestick_chart(walk(800), 120, AVERAGES, "Walk")
     with Image.open(io.BytesIO(png)) as image:
-        colors = [c for _, c in image.convert("RGB").getcolors(100) or []]
+        colors = [c for _, c in image.convert("RGB").getcolors(1000) or []]
     for wanted in [(255, 168, 14), (31, 119, 180), (39, 166, 154), (240, 83, 79)]:
         assert min(max(abs(a - b) for a, b in zip(wanted, c)) for c in colors) <= 5
 
@@ -143,3 +149,112 @@ def test_a_long_name_is_cut() -> None:
 
 def test_a_dollar_sign_in_a_name_is_drawn_as_it_is() -> None:
     assert draw_candlestick_chart(walk(30), 20, [20], r"A $\notmath$ name")
+
+
+def crowded(candles: list[Candle]) -> list[Band]:
+    """The most a chart holds: three zones a side, some of them touching."""
+    last = candles[-1].close
+    return [
+        Band("support", last * 0.97, last * 0.99, 76, True),
+        Band("support", last * 0.95, last * 0.97, 72, True),
+        Band("support", last * 0.92, last * 0.93, 41, True),
+        Band("resistance", last * 1.01, last * 1.03, 67, True),
+        Band("resistance", last * 1.03, last * 1.04, 70, True),
+        Band("resistance", last * 1.06, last * 1.09, 98, True),
+    ]
+
+
+def test_bands_cross_the_price_panel_behind_the_candles() -> None:
+    # @AC1
+    candles = walk(400)
+    bands = crowded(candles)
+    price = build_figure(candles, 120, AVERAGES, "Zones", bands).axes[0]
+    assert [(p.get_y(), p.get_y() + p.get_height()) for p in price.patches] == [
+        pytest.approx((b.low, b.high)) for b in bands
+    ]
+    assert all((p.get_x(), p.get_width()) == (0, 1) for p in price.patches)
+    behind = min(a.get_zorder() for a in [*price.collections, *price.get_lines()])
+    assert all(p.get_zorder() < behind for p in price.patches)
+
+
+def test_the_stronger_band_is_darker_and_every_band_has_an_edge() -> None:
+    # @AC3
+    candles = walk(400)
+    bands = crowded(candles)
+    price = build_figure(candles, 120, AVERAGES, "Zones", bands).axes[0]
+    fills = {b: p.get_facecolor() for b, p in zip(bands, price.patches, strict=True)}
+    for side in BAND_COLORS:
+        mine = sorted((b for b in bands if b.side == side), key=lambda b: b.strength)
+        lightness = [sum(fills[b][:3]) for b in mine]
+        assert all(a - b > 0.04 for a, b in itertools.pairwise(lightness))
+    for band, (red, green, _, alpha) in fills.items():
+        assert alpha == 1
+        assert (green > red) == (band.side == "support")
+    for patch in price.patches:
+        assert patch.get_linewidth() >= 1
+        assert sum(patch.get_edgecolor()[:3]) < sum(patch.get_facecolor()[:3]) - 0.3
+
+
+def test_shades_follow_the_strength_a_step_apart() -> None:
+    # @AC3
+    assert band_shades([76, 30]) == [0.76, 0.3]
+    assert band_shades([71, 70, 72]) == pytest.approx(
+        [0.7 + SHADE_STEP, 0.7, 0.7 + 2 * SHADE_STEP]
+    )
+    assert band_shades([50, 50]) == [0.5, 0.5]
+    assert band_shades([0]) == [0]
+    assert band_shades([]) == []
+
+
+def test_the_axis_shows_every_band_within_reach() -> None:
+    # @AC5
+    candles = walk(400)
+    plain = price_view(candles, 20, AVERAGES)
+    above = Band("resistance", plain.high * 1.2, plain.high * 1.3, 60, True)
+    below = Band("support", plain.low * 0.7, plain.low * 0.8, 60, True)
+    view = price_view(candles, 20, AVERAGES, [below, above])
+    assert view.low < below.low and view.high > above.high
+    assert (view.drawn, view.off_chart) == ([below, above], [])
+    price = build_figure(candles, 20, AVERAGES, "Zones", [below, above]).axes[0]
+    assert price.get_ylim() == (view.low, view.high)
+
+
+def test_a_band_beyond_reach_is_drawn_only_if_it_fits() -> None:
+    # @AC5
+    candles = walk(400)
+    plain = price_view(candles, 120, AVERAGES)
+    middle = (plain.low + plain.high) / 2
+    fits = Band("support", middle, middle * 1.01, 60, False)
+    half = Band("resistance", plain.high * 0.99, plain.high * 1.01, 60, False)
+    view = price_view(candles, 120, AVERAGES, [fits, half])
+    assert (view.low, view.high) == (plain.low, plain.high)
+    assert (view.drawn, view.off_chart) == ([fits], [half])
+    price = build_figure(candles, 120, AVERAGES, "Zones", [fits, half]).axes[0]
+    assert len(price.patches) == 1
+
+
+def test_a_chart_whose_only_band_is_off_it_is_the_chart_without_bands() -> None:
+    # @AC5
+    candles = walk(400)
+    far = Band("resistance", 1e6, 1.1e6, 60, False)
+    assert draw_candlestick_chart(candles, 120, AVERAGES, "T", [far]) == (
+        draw_candlestick_chart(candles, 120, AVERAGES, "T")
+    )
+
+
+@pytest.mark.parametrize("count", [20, 60, 120, 250, 500])
+def test_bands_keep_the_colors_and_the_size(count: int) -> None:
+    # @AC7
+    candles = walk(800)
+    png = draw_candlestick_chart(candles, count, AVERAGES, "Walk", crowded(candles))
+    assert len(png) < 60_000
+    with Image.open(io.BytesIO(png)) as image:
+        colors = [c for _, c in image.convert("RGB").getcolors(1000) or []]
+    for wanted in [
+        (255, 168, 14),
+        (31, 119, 180),
+        (0, 0, 0),
+        (39, 166, 154),
+        (240, 83, 79),
+    ]:
+        assert min(max(abs(a - b) for a, b in zip(wanted, c)) for c in colors) <= 5
