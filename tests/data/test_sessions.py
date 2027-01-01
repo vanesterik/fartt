@@ -17,6 +17,7 @@ from fartt.data import (
     market_status,
     missing_sessions,
     newest_closed_session,
+    next_session_to_open,
     normalise_ticker,
     session_after,
     session_before,
@@ -255,3 +256,24 @@ def test_session_close_is_the_scheduled_close_in_utc() -> None:  # @AC2
     assert session_close("XAMS", date(2026, 10, 28)) == utc(2026, 10, 28, 16, 30)
     # A short day before Christmas.
     assert session_close("XNYS", date(2026, 12, 24)) == utc(2026, 12, 24, 18, 0)
+
+
+@pytest.mark.parametrize(
+    ("exchange", "moment", "expected"),
+    [
+        # Amsterdam opens at 09:00 CEST, 07:00 UTC; 2026-10-02 is a Friday
+        ("XAMS", datetime(2026, 10, 2, 6, 59, 59, tzinfo=UTC), date(2026, 10, 2)),
+        ("XAMS", datetime(2026, 10, 2, 7, 0, tzinfo=UTC), date(2026, 10, 5)),
+        ("XAMS", datetime(2026, 10, 2, 14, 0, tzinfo=UTC), date(2026, 10, 5)),
+        ("XAMS", datetime(2026, 10, 2, 15, 45, tzinfo=UTC), date(2026, 10, 5)),
+        ("XAMS", datetime(2026, 10, 3, 12, 0, tzinfo=UTC), date(2026, 10, 5)),
+        # Good Friday and Easter Monday
+        ("XAMS", datetime(2027, 3, 25, 21, 0, tzinfo=UTC), date(2027, 3, 30)),
+        # Still 1 October in New York, which opens at 13:30 UTC
+        ("XNYS", datetime(2026, 10, 2, 1, 0, tzinfo=UTC), date(2026, 10, 2)),
+        ("XNYS", datetime(2026, 10, 2, 13, 29, tzinfo=UTC), date(2026, 10, 2)),
+        ("XNYS", datetime(2026, 10, 2, 13, 30, tzinfo=UTC), date(2026, 10, 5)),
+    ],
+)
+def test_next_session_to_open(exchange: str, moment: datetime, expected: date) -> None:
+    assert next_session_to_open(exchange, moment) == expected

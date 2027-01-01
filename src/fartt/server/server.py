@@ -2813,7 +2813,8 @@ class PlanRequest(BaseModel):
         default=DEFAULT_VALID_FOR,
         description=(
             f"How many sessions of the stock's exchange the limit order stays "
-            f"open, 1 to {MAX_VALID_FOR}."
+            f"open, 1 to {MAX_VALID_FOR}, from the first one that opens after "
+            "the call is recorded."
         ),
     )
 
@@ -4424,10 +4425,10 @@ def build_server(
         """
         Paper trade every recorded plan on the closed daily candles, at the
         daily check-in, and store what happened in the journal. A plan is a
-        limit buy at its entry, live for valid_for sessions after the plan's
-        session (never past the call's horizon): the first session whose low
-        reaches the entry fills it, at the open when the session opened
-        below it. A position closes at its stop (at the open when it gapped
+        limit buy at its entry, live for valid_for sessions from the first one
+        that opens after the call was recorded (never past the call's
+        horizon): the first session whose low reaches the entry fills it, at
+        the open when the session opened below it. A position closes at its stop (at the open when it gapped
         below, with the slippage), at its target (at the open when it gapped
         above; a session reaching both counts as the stop), or at the close
         of the call's horizon_ends. Each leg pays its costs and converts at
