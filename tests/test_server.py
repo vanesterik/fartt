@@ -333,6 +333,7 @@ async def test_the_tools_are_listed(tmp_path: Path) -> None:
         tools = (await client.list_tools()).tools
 
     assert sorted(tool.name for tool in tools) == [
+        "compare_peers",
         "get_analysis_procedure",
         "get_candles",
         "get_checkin_procedure",
