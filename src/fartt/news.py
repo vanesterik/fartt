@@ -31,6 +31,21 @@ MAX_SUMMARY = 200
 # The items' share of the answer's 16,000 characters of JSON. Twenty usual ones
 # are about 10,000; the longest titles and links would go over.
 MAX_ITEMS_CHARS = 14_500
+# How much of a release's text may name the company for it to be about it.
+RELEASE_START = 160
+
+# In the headline of a market research advert, whatever the case.
+_ADVERTS = (
+    "market size",
+    "market forecast",
+    "market report",
+    "market to reach",
+    "market to grow",
+    "global forecast",
+    "business report",
+    "profiling",
+    "featuring analysis",
+)
 
 
 def _words(text: str) -> frozenset[str]:
@@ -222,6 +237,24 @@ def _note(
             "earlier news may be missing."
         )
     return " ".join(notes) or None
+
+
+def is_about_company(release: Article, name: str, ticker: str) -> bool:
+    """
+    Whether a press release is about the company: its headline or the start of
+    its text names it, and it isn't a market research advert.
+
+    """
+    headline = release.title.casefold()
+    if any(words in headline for words in _ADVERTS):
+        return False
+    text = release.summary or ""
+    start = text[:RELEASE_START]
+    if text[RELEASE_START : RELEASE_START + 1].isalnum():
+        start = start.rpartition(" ")[0]  # The last word is cut off
+    return names_company(release.title, name, ticker) or names_company(
+        start, name, ticker
+    )
 
 
 def names_company(title: str, name: str, ticker: str) -> bool:
