@@ -105,8 +105,10 @@ async def test_it_returns_the_facts_and_the_saved_image(tmp_path: Path) -> None:
         "sma_20": 389.5,
         "sma_50": 374.5,
         "sma_200": 299.5,
+        "zones_as_of": "2026-10-29",
         "support": [],
         "resistance": [],
+        "call": None,
         "is_current": True,
         "warning": None,
         "note": NO_ZONES,
@@ -184,9 +186,9 @@ async def test_stale_data_is_drawn_and_marked(
     titles: list[str] = []
     draw = server_module.draw_candlestick_chart
 
-    def spy(candles: Any, count: int, averages: Any, title: str, bands: Any) -> bytes:
-        titles.append(title)
-        return draw(candles, count, averages, title, bands)
+    def spy(*arguments: Any) -> bytes:
+        titles.append(arguments[3])
+        return draw(*arguments)
 
     monkeypatch.setattr(server_module, "draw_candlestick_chart", spy)
     fake = provider()

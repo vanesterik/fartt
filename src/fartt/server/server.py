@@ -17,6 +17,14 @@ from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
+from fartt.call_chart import (
+    LEAD_SESSIONS,
+    ChartCall,
+    call_marks,
+    call_notes,
+    call_window,
+    chart_call,
+)
 from fartt.company_events import StockEvents, calculate_stock_events
 from fartt.config_file import ConfigFileError
 from fartt.data import (
@@ -225,7 +233,9 @@ from fartt.value_estimate import (
 )
 from fartt.visualization.candlestick_chart import (
     Band,
+    CallMarks,
     Side,
+    call_title,
     chart_title,
     draw_candlestick_chart,
     has_volume,
@@ -289,6 +299,9 @@ INSTRUCTIONS = (
     "resistance zones and volume: the "
     "operator opens the image at path, and you use it to check your reading of "
     "the numbers, never a signal of its own. "
+    "With decision, a recorded call's id, it draws that call instead: its entry, "
+    "stop and target against the zones as they stood at the call, and the price "
+    "since, up to the call's horizon. "
     "get_market_regime says whether the US and the European market are "
     "risk-on, caution or risk-off, from an index's 200-day average and "
     "volatility: it describes conditions, it doesn't forecast. "
@@ -499,16 +512,25 @@ class ChartResult(BaseModel):
     sma_20: float | None = Field(description="The last SMA 20, null if not drawn.")
     sma_50: float | None = Field(description="The last SMA 50, null if not drawn.")
     sma_200: float | None = Field(description="The last SMA 200, null if not drawn.")
+    zones_as_of: str = Field(
+        description=(
+            "The session the zones are as of, ISO 8601: end, or a call's session."
+        )
+    )
     support: list[ChartZone] = Field(
-        description="get_support_resistance's support zones, nearest first."
+        description="The support zones, nearest first, as get_support_resistance's."
     )
     resistance: list[ChartZone] = Field(
-        description="get_support_resistance's resistance zones, nearest first."
+        description="The resistance zones, nearest first, as get_support_resistance's."
+    )
+    call: ChartCall | None = Field(
+        description="The recorded call drawn; null for a chart by ticker."
     )
     is_current: bool = Field(
         description=(
-            "True when end is the exchange's most recently closed session. "
-            "False means the data is stale; see warning."
+            "True when end is the exchange's most recently closed session, or the "
+            "session a call's horizon ended on. False means the data is stale; see "
+            "warning."
         )
     )
     warning: str | None = Field(description="What's stale, if anything.")
@@ -1257,18 +1279,22 @@ def _one_decision(
     found = [decision for decision in decisions if decision.id == decision_id]
     logger.info(f"get_decisions id={decision_id}: {len(found)} match")
     if not found:
-        known = (
-            f"ids run from 1 to {len(decisions)}"
-            if decisions
-            else "no call is recorded yet"
-        )
         return DecisionsResult(
-            decisions=[], total=0, note=f"No call has id {decision_id}; {known}."
+            decisions=[], total=0, note=_no_such_call(decision_id, decisions)
         )
     return DecisionsResult(
         decisions=[_entry(found[0], scores, positions, cache.clock(), brief=False)],
         total=1,
     )
+
+
+def _no_such_call(decision_id: int, decisions: list[Decision]) -> str:
+    known = (
+        f"ids run from 1 to {len(decisions)}"
+        if decisions
+        else "no call is recorded yet"
+    )
+    return f"No call has id {decision_id}; {known}."
 
 
 def _journal_unreadable(tool: str, path: Path, error: Exception) -> ToolError:
@@ -2919,25 +2945,25 @@ def _prompt_ticker(ticker: str) -> str:
         raise MCPError(INVALID_PARAMS, str(error)) from error
 
 
-def _save_chart(charts_dir: Path, ticker: str, png: bytes) -> Path:
+def _save_chart(charts_dir: Path, name: str, png: bytes) -> Path:
     """
-    Write `png` as the ticker's chart, replacing the last one in one step, so
+    Write `png` as the chart `name`, replacing the last one in one step, so
     an open viewer never reads half a file.
 
     """
     folder = charts_dir.absolute()
-    path = folder / f"{ticker}.png"
+    path = folder / f"{name}.png"
     try:
         folder.mkdir(parents=True, exist_ok=True)
-        # Unique, since two calls can draw the same ticker at once.
-        temporary = folder / f".{ticker}.{uuid4().hex}.tmp"
+        # Unique, since two calls can draw the same chart at once.
+        temporary = folder / f".{name}.{uuid4().hex}.tmp"
         try:
             temporary.write_bytes(png)
             os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
     except OSError as error:
-        logger.error(f"render_chart {ticker}: {error}")
+        logger.error(f"render_chart {name}: {error}")
         raise ToolError(
             f"The charts folder {folder} can't be written: {error}. Retrying "
             "won't help until the operator fixes the folder."
@@ -2949,7 +2975,8 @@ def _levels(
     tool: str, cache: StockCache, listing: Listing, candles: list[Candle]
 ) -> Levels:
     """
-    The zones of a ticker on its whole cached history, as both
+    The zones of a ticker on `candles`, its whole cached history or, for a
+    recorded call, that up to the call's session, as both
     get_support_resistance and render_chart give them.
 
     """
@@ -2972,6 +2999,72 @@ def _bands(side: Side, zones: list[Zone]) -> list[Band]:
     ]
 
 
+class _RecordedCall(NamedTuple):
+    decision: Decision
+    position: Position | None
+
+
+def _recorded_call(journal: Journal, decision_id: int) -> _RecordedCall:
+    """The call render_chart draws, with its position as last settled."""
+    try:
+        decisions = journal.decisions()
+        positions = journal.positions()
+    except CACHE_ERRORS as error:
+        raise _journal_unreadable("render_chart", journal.path, error) from error
+    for decision in decisions:
+        if decision.id == decision_id:
+            return _RecordedCall(decision, _position(decision, positions))
+    raise ToolError(
+        f"{_no_such_call(decision_id, decisions)} get_decisions lists the calls."
+    )
+
+
+class _Charted(NamedTuple):
+    """What render_chart draws: a ticker's newest sessions, or a recorded call."""
+
+    candles: list[Candle]  # Oldest first, up to the chart's last session
+    sessions: int  # How many of them are drawn
+    zone_candles: list[Candle]  # Up to the session the zones are as of
+    call: ChartCall | None
+    marks: CallMarks | None
+    notes: list[str]
+    is_current: bool
+
+
+def _charted_call(
+    cache: StockCache, recorded: _RecordedCall, found: Snapshot, count: int
+) -> _Charted:
+    """`recorded` on its stock's cached history, up to its horizon."""
+    decision, position = recorded
+    ticker, session = decision.ticker, decision.decision_session
+    window = call_window(decision, found.candles, count)
+    if window is None:
+        raise ToolError(
+            f"Call {decision.id} can't be drawn: {ticker}'s cached history has no "
+            f"session {session.isoformat()}, on which it was made. Try again later; "
+            "if it stays away, Yahoo no longer gives that session."
+        )
+    splits = _CachedReader("render_chart", cache).splits(ticker)
+    days = {c.date for c in window.candles[-window.sessions :]}
+    call = chart_call(decision, position, splits)
+    notes: list[str] = []
+    if window.sessions != count:
+        notes.append(
+            f"The last {count} sessions don't reach the call, so the chart starts "
+            f"up to {LEAD_SESSIONS} sessions before it."
+        )
+    last = min(decision.horizon_ends, cache.newest_closed_session(ticker))
+    return _Charted(
+        candles=window.candles,
+        sessions=window.sessions,
+        zone_candles=[c for c in window.candles if c.date <= session],
+        call=call,
+        marks=call_marks(call, days),
+        notes=notes + call_notes(decision, position, splits, days),
+        is_current=found.candles[-1].date >= last,
+    )
+
+
 def _chart_note(
     drawn: list[Candle],
     count: int,
@@ -2979,9 +3072,13 @@ def _chart_note(
     undrawn: list[int],
     zones: str | None,
     off_chart: list[Band],
+    call_notes: list[str],
 ) -> str | None:
-    """What the chart lacks of what was asked for, None when nothing."""
-    notes: list[str] = []
+    """
+    What the chart lacks of what was asked for, after what there is to say of a
+    recorded call; None when nothing.
+    """
+    notes = list(call_notes)
     if len(drawn) < count:
         notes.append(f"Only {len(drawn)} of the {count} sessions asked for are cached.")
     # get_indicators needs the slope's sessions too, and the values must agree.
@@ -3563,29 +3660,72 @@ def build_server(
     )
     def render_chart(
         ticker: Annotated[
-            str,
-            Field(description="One ticker in Yahoo's format: AAPL, ASML.AS."),
-        ],
+            str | None,
+            Field(
+                description=(
+                    "One ticker in Yahoo's format, for a stock's chart: AAPL, "
+                    "ASML.AS. Leave out when giving decision."
+                )
+            ),
+        ] = None,
         count: Annotated[
             int,
             Field(
                 ge=MIN_CHART_SESSIONS,
                 le=MAX_CHART_SESSIONS,
-                description="How many of the newest closed sessions to draw.",
+                description=(
+                    "How many of the newest closed sessions to draw; for a call, "
+                    "up to its horizon, and more when they don't reach the call."
+                ),
             ),
         ] = 120,
+        decision: Annotated[
+            int | None,
+            Field(
+                description=(
+                    "The id of a recorded call, as get_decisions shows it, to draw "
+                    "that call on its stock's chart. Leave out ticker."
+                )
+            ),
+        ] = None,
     ) -> list[str | Image]:
         """
         Draw a ticker's newest closed daily sessions as one image: candles, the
         SMA 20, 50 and 200, get_support_resistance's zones as bands (support
-        green, resistance red, a stronger one darker), and volume below. Returns the facts as JSON and the
-        image, and saves it at path for the operator to open. Use it to check
-        your reading of the numbers; it isn't a signal of its own.
+        green, resistance red, a stronger one darker), and volume below. With
+        decision instead of ticker, draw that recorded call: a dotted line at
+        its session, its entry, stop and target from there on, its fill and exit
+        as last settled, and the zones as they stood at the call, up to the
+        call's horizon. Returns the facts as JSON and the image, and saves it at
+        path for the operator to open. Use it to check your reading of the
+        numbers; it isn't a signal of its own.
         """
-        listing, candles, _, is_current, warning = _snapshot(
-            "render_chart", cache, ticker, sys.maxsize
-        )
+        ticker = _given(ticker)
+        if ticker is not None and decision is not None:
+            raise ToolError(
+                "Give either ticker or decision, not both: decision alone draws the "
+                "call on its own stock's chart."
+            )
+        if decision is not None:
+            recorded = _recorded_call(journal, decision)
+            ticker = recorded.decision.ticker
+        elif ticker is not None:
+            recorded = None
+        else:
+            raise ToolError(
+                "Give either ticker, for a stock's chart, or decision, the id of a "
+                "recorded call; get_decisions lists the calls."
+            )
+        found = _snapshot("render_chart", cache, ticker, sys.maxsize)
+        listing = found.listing
         ticker = listing.ticker
+        if recorded is None:
+            charted = _Charted(
+                found.candles, count, found.candles, None, None, [], found.is_current
+            )
+        else:
+            charted = _charted_call(cache, recorded, found, count)
+        candles, call, stale = charted.candles, charted.call, not charted.is_current
         indicators = calculate_indicators(candles)
         averages = {
             20: indicators.sma_20,
@@ -3593,30 +3733,30 @@ def build_server(
             200: indicators.sma_200,
         }
         values = {p: block.value if block else None for p, block in averages.items()}
-        drawn = candles[-count:]
+        drawn = candles[-charted.sessions :]
         lines = [period for period, block in averages.items() if block]
-        levels = _levels("render_chart", cache, listing, candles)
+        levels = _levels("render_chart", cache, listing, charted.zone_candles)
         bands = [
             *_bands("support", levels.support),
             *_bands("resistance", levels.resistance),
         ]
+        if call is None:
+            name = ticker
+            title = chart_title(
+                ticker, listing.name, listing.currency, drawn[-1].date, stale=stale
+            )
+            zones_note = levels.note
+        else:
+            name = f"{ticker}-call-{call.id}"
+            title = call_title(
+                ticker, call.id, call.direction, call.decision_session, stale=stale
+            )
+            zones_note = levels.note and f"Zones at the call: {levels.note}"
         png = draw_candlestick_chart(
-            candles,
-            count,
-            lines,
-            chart_title(
-                ticker,
-                listing.name,
-                listing.currency,
-                drawn[-1].date,
-                stale=not is_current,
-            ),
-            bands,
+            candles, charted.sessions, lines, title, bands, charted.marks
         )
-        path = _save_chart(charts_dir, ticker, png)
-        logger.info(
-            f"render_chart {ticker}: {len(drawn)} sessions, current={is_current}"
-        )
+        path = _save_chart(charts_dir, name, png)
+        logger.info(f"render_chart {name}: {len(drawn)} sessions, current={not stale}")
         result = ChartResult(
             ticker=ticker,
             name=listing.name,
@@ -3630,6 +3770,7 @@ def build_server(
             sma_20=values[20],
             sma_50=values[50],
             sma_200=values[200],
+            zones_as_of=levels.based_on,
             support=[
                 ChartZone(low=z.low, high=z.high, strength=z.strength)
                 for z in levels.support
@@ -3638,15 +3779,19 @@ def build_server(
                 ChartZone(low=z.low, high=z.high, strength=z.strength)
                 for z in levels.resistance
             ],
-            is_current=is_current,
-            warning=warning,
+            call=call,
+            is_current=charted.is_current,
+            warning=found.warning if stale else None,
             note=_chart_note(
                 drawn,
-                count,
+                charted.sessions,
                 len(candles),
                 [period for period, block in averages.items() if not block],
-                levels.note,
-                price_view(candles, count, lines, bands).off_chart,
+                zones_note,
+                price_view(
+                    candles, charted.sessions, lines, bands, charted.marks
+                ).off_chart,
+                charted.notes,
             ),
         )
         return [result.model_dump_json(), Image(data=png, format="png")]
