@@ -18,7 +18,8 @@ The kill switch is worked out the same way, never stored: it trips on the
 first valuation day since the operator's last reset whose value is at or
 below the running peak less `kill_switch_drawdown`, and stays tripped
 until the next reset, which starts the peak again from the value at the
-reset. The open-position limit counts open positions and waiting plans
+reset. When a day it needs has a stock or rate without any cached candles,
+and no other day shows a trip, it's unknown. The open-position limit counts open positions and waiting plans
 together. Pure functions, no I/O.
 
 The journal keeps a fill as it was recorded. Cached prices and dividends are
@@ -214,10 +215,12 @@ class LastReset(BaseModel):
 class KillSwitch(BaseModel):
     """Whether new plans are blocked for a drawdown, until the operator resets it."""
 
-    tripped: bool = Field(
+    tripped: bool | None = Field(
         description=(
             "Whether a session closed at or beyond the threshold below the "
-            "peak since the last reset: no new plans until the operator resets it."
+            "peak since the last reset: no new plans until the operator resets it. "
+            "Null when it's unknown: prices it needs aren't cached and couldn't "
+            "be fetched, so no new plans until they're back."
         )
     )
     tripped_on: date | None = Field(
@@ -728,7 +731,11 @@ def calculate_portfolio(
         skipped_days=watch.skipped,
         unpriced=watch.unpriced,
         kill_switch=KillSwitch(
-            tripped=watch.tripped_on is not None,
+            tripped=(
+                None
+                if watch.tripped_on is None and watch.unpriced
+                else watch.tripped_on is not None
+            ),
             tripped_on=watch.tripped_on,
             drawdown_at_trip=watch.drawdown_at_trip,
             threshold=limits.kill_switch_drawdown,
@@ -791,6 +798,25 @@ def refuse_when_tripped(kill_switch: KillSwitch) -> None:
         "Open positions and waiting plans run on. Only the operator can reset "
         "it, with `task reset-kill-switch` outside the analysis session; "
         "meanwhile, record nothing for a buy and say why in the report."
+    )
+
+
+def refuse_when_unknown(kill_switch: KillSwitch, unpriced: Sequence[str]) -> None:
+    """
+    `PlanRefused` when it's unknown whether the kill switch has tripped,
+    naming the tickers (`unpriced`) whose prices are missing.
+
+    """
+    if kill_switch.tripped is not None:
+        return
+    raise PlanRefused(
+        "The kill switch can't be judged: no prices are cached for "
+        f"{', '.join(unpriced)} and the data provider couldn't supply them, so "
+        "no new plan is made until they're back. Open positions and waiting "
+        "plans run on. Try again later; meanwhile, record nothing for a buy "
+        "and say why in the report. If the prices never come back, only the "
+        "operator can reset the switch, with `task reset-kill-switch -- "
+        "--accept-unknown` outside the analysis session."
     )
 
 
