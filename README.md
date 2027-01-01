@@ -41,7 +41,7 @@ The tools stage 1 waits for are there. When recording starts is the operator's d
 
 There's a way out too. If the plans still trail the index after 60 closed plans or 18 months, whichever comes first, the conclusion is to stop picking stocks and buy the ETF.
 
-**Built so far:** market data, technical analysis, the journal and its scoring, the analysis procedure, trade plans with paper trading, the market regime and sector strength, macro events, fundamentals and earnings dates, peer comparison, the growth a price assumes, screening, and recent headlines. **Next:** charts, Saxo market data and live orders. The [project board](https://github.com/users/vanesterik/projects/3) has the current state, and the [PRD](docs/product/stock-analysis-prd.md) has the full reasoning.
+**Built so far:** market data, technical analysis, the journal and its scoring, the analysis procedure, trade plans with paper trading, the market regime and sector strength, macro events, fundamentals and earnings dates, peer comparison, the growth a price assumes, screening, recent headlines and price charts. **Next:** more on the charts, Saxo market data and live orders. The [project board](https://github.com/users/vanesterik/projects/3) has the current state, and the [PRD](docs/product/stock-analysis-prd.md) has the full reasoning.
 
 This is a personal research project: not a product, not financial advice, and not a source of signals.
 
@@ -85,6 +85,7 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 
 - **Until you decide to start stage 1, only do practice runs:** add "don't record anything" to the request, so the journal stays empty.
 - **Slash commands** do the same as asking: `/mcp__fartt__analyze_ticker ASML.AS` and `/mcp__fartt__daily_checkin`. `analyze_ticker` works without a ticker too.
+- **Ask for a chart** ("show me a chart of ASML.AS") to have it saved as `assets/charts/ASML.AS.png`. Open it yourself; it's replaced each time.
 - **Never delete `assets/journal/`.** It's the record of every call, it can't be rebuilt, and it isn't in git. `assets/stocks/` is only a cache and is safe to delete.
 - **Risk limits and trading costs** are in `assets/risk.toml`. Restart the session after changing them.
 - **The market indices, the volatility threshold and the sector funds** are in `assets/market.toml`. Restart the session after changing them.
@@ -102,9 +103,10 @@ It settles the paper positions, scores what's due, and reports the portfolio and
 | `src/fartt/procedure.py` | The analysis procedure and the daily check-in |
 | `src/fartt/data/`, `stock_cache.py` | Market data and its cache |
 | `src/fartt/technical/` | Indicators, trend, support and resistance |
+| `src/fartt/visualization/` | The price chart |
 | `src/fartt/trade_plan.py`, `positions.py`, `portfolio.py` | Plans, paper trading and the portfolio |
 | `src/fartt/journal.py`, `scoring.py`, `performance.py` | The journal, its scores and the results |
-| `assets/` | The risk limits, the market indices and sector funds, the screen's thresholds, the event dates, the journal and the price cache |
+| `assets/` | The risk limits, the market indices and sector funds, the screen's thresholds, the event dates, the journal, the price cache and the charts |
 | `CLAUDE.md` | The detailed technical reference, also read by Claude Code |
 
 `task --list` shows every command, and `task check` runs all the checks the git hooks run.

@@ -354,6 +354,7 @@ async def test_the_tools_are_listed(tmp_path: Path) -> None:
         "get_trend",
         "plan_trade",
         "record_decision",
+        "render_chart",
         "score_decisions",
         "screen",
         "settle_positions",
@@ -945,7 +946,9 @@ class FakeServer:
         market_config: MarketConfig,
         screen_config: ScreenConfig,
         events_file: Path,
+        charts_dir: Path,
     ) -> None:
+        self.charts_dir = charts_dir
         self.events_file = events_file
         self.cache = cache
         self.journal = journal
@@ -981,6 +984,7 @@ def run_main(
         market_config: MarketConfig,
         screen_config: ScreenConfig,
         events_file: Path,
+        charts_dir: Path,
     ) -> FakeServer:
         built.append(
             FakeServer(
@@ -990,6 +994,7 @@ def run_main(
                 market_config,
                 screen_config,
                 events_file,
+                charts_dir,
             )
         )
         return built[-1]
@@ -1266,6 +1271,23 @@ def test_main_keeps_the_journal_in_the_assets_dir(
     server = run_main(monkeypatch)
 
     assert server.journal.path == tmp_path / "assets" / "journal" / "decisions.jsonl"
+
+
+def test_main_keeps_the_charts_in_the_assets_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(server_module.ASSETS_DIR_ENV, str(tmp_path / "assets"))
+
+    server = run_main(monkeypatch)
+
+    assert server.charts_dir == tmp_path / "assets" / "charts"
+
+
+def test_the_instructions_say_a_chart_is_a_check_not_a_signal() -> None:
+    sentences = server_module.INSTRUCTIONS.split(". ")
+    sentence = next(s for s in sentences if "render_chart" in s)
+    assert "path" in sentence
+    assert "never a signal of its own" in sentence
 
 
 def test_a_relative_assets_dir_is_relative_to_the_repository(

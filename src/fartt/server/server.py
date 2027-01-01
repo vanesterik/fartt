@@ -6,10 +6,12 @@ from collections.abc import Set as AbstractSet
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Literal, NamedTuple
+from uuid import uuid4
 
 from dotenv import dotenv_values
 from loguru import logger
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Image
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS, ToolAnnotations
@@ -180,6 +182,7 @@ from fartt.sector_strength import (
 from fartt.stock_cache import NoHistory, StockCache, UpdateResult
 from fartt.technical import (
     DECIMALS,
+    SLOPE_SESSIONS,
     Atr,
     Macd,
     MovingAverage,
@@ -218,11 +221,20 @@ from fartt.value_estimate import (
     calculate_value_estimate,
     check_assumptions,
 )
+from fartt.visualization.candlestick_chart import (
+    chart_title,
+    draw_candlestick_chart,
+    has_volume,
+)
 
 # Claude Code caps MCP tool output at about 25k tokens by default, and
 # numbers cost roughly one token per three characters. 200 compact rows stay
 # well under that, and the agent needs recent context, not years of history.
 MAX_CANDLES = 200
+# The sessions render_chart draws, and its folder in the assets folder.
+MIN_CHART_SESSIONS = 20
+MAX_CHART_SESSIONS = 500
+CHARTS_DIR = "charts"
 # A worst-case journal entry in get_decisions' list (2,000 characters of
 # reasoning, every signal with a 200-character note, its score, a buy's plan
 # in summary and its closed paper position, fill and exit, #144, and its market
@@ -268,6 +280,9 @@ INSTRUCTIONS = (
     "Indicators, trend and support/resistance zones are evidence, not "
     "signals: weigh them together. get_support_resistance's signs say which "
     "way each points (holding or breaking); they aren't summed into a verdict. "
+    "render_chart draws a ticker's candles, moving averages and volume: the "
+    "operator opens the image at path, and you use it to check your reading of "
+    "the numbers, never a signal of its own. "
     "get_market_regime says whether the US and the European market are "
     "risk-on, caution or risk-off, from an index's 200-day average and "
     "volatility: it describes conditions, it doesn't forecast. "
@@ -457,6 +472,29 @@ class QuoteResult(BaseModel):
     note: str | None = Field(
         default=None, description="What's missing or unusual, if anything."
     )
+
+
+class ChartResult(BaseModel):
+    ticker: str = Field(description="The ticker, in Yahoo's format.")
+    name: str = Field(description="The company's name.")
+    currency: str = Field(description="The currency prices are quoted in.")
+    exchange: str = Field(description="The exchange's calendar code.")
+    path: str = Field(description="The saved image's absolute path.")
+    sessions: int = Field(description="How many sessions are drawn.")
+    start: str = Field(description="The first drawn session, ISO 8601.")
+    end: str = Field(description="The last drawn session, ISO 8601.")
+    close: float = Field(description="The last session's close.")
+    sma_20: float | None = Field(description="The last SMA 20, null if not drawn.")
+    sma_50: float | None = Field(description="The last SMA 50, null if not drawn.")
+    sma_200: float | None = Field(description="The last SMA 200, null if not drawn.")
+    is_current: bool = Field(
+        description=(
+            "True when end is the exchange's most recently closed session. "
+            "False means the data is stale; see warning."
+        )
+    )
+    warning: str | None = Field(description="What's stale, if anything.")
+    note: str | None = Field(description="What's missing from the chart, if anything.")
 
 
 class IndicatorsResult(BaseModel):
@@ -2861,6 +2899,50 @@ def _prompt_ticker(ticker: str) -> str:
         raise MCPError(INVALID_PARAMS, str(error)) from error
 
 
+def _save_chart(charts_dir: Path, ticker: str, png: bytes) -> Path:
+    """
+    Write `png` as the ticker's chart, replacing the last one in one step, so
+    an open viewer never reads half a file.
+
+    """
+    folder = charts_dir.absolute()
+    path = folder / f"{ticker}.png"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        # Unique, since two calls can draw the same ticker at once.
+        temporary = folder / f".{ticker}.{uuid4().hex}.tmp"
+        try:
+            temporary.write_bytes(png)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+    except OSError as error:
+        logger.error(f"render_chart {ticker}: {error}")
+        raise ToolError(
+            f"The charts folder {folder} can't be written: {error}. Retrying "
+            "won't help until the operator fixes the folder."
+        ) from error
+    return path
+
+
+def _chart_note(
+    drawn: list[Candle], count: int, cached: int, undrawn: list[int]
+) -> str | None:
+    """What the chart lacks of what was asked for, None when nothing."""
+    notes: list[str] = []
+    if len(drawn) < count:
+        notes.append(f"Only {len(drawn)} of the {count} sessions asked for are cached.")
+    # get_indicators needs the slope's sessions too, and the values must agree.
+    notes += [
+        f"The SMA {period} isn't drawn: it needs {period + SLOPE_SESSIONS} "
+        f"sessions, {cached} are cached."
+        for period in undrawn
+    ]
+    if not has_volume(drawn):
+        notes.append("There is no volume for these sessions, so no volume panel.")
+    return " ".join(notes) or None
+
+
 def build_server(
     cache: StockCache,
     journal: Journal,
@@ -2868,6 +2950,7 @@ def build_server(
     market_config: MarketConfig,
     screen_config: ScreenConfig,
     events_file: Path = DEFAULT_ASSETS_DIR / EVENTS_FILE,
+    charts_dir: Path = DEFAULT_ASSETS_DIR / CHARTS_DIR,
 ) -> MCPServer:
     """
     Build the MCP server on `cache`, which also supplies the provider (for
@@ -2877,6 +2960,7 @@ def build_server(
     indices and volatility threshold, and `screen_config`, the operator's
     screening thresholds, all read once at start.
     `events_file`, the operator's list of macro events, is read on every call.
+    `charts_dir` is where render_chart saves its images.
 
     A factory rather than a module-level server, so tests can pass a cache
     over an in-memory provider and connect with the SDK's in-memory client.
@@ -3411,6 +3495,85 @@ def build_server(
             warning=result.warning,
             note=result.note,
         )
+
+    # The one tool without structured output: a bug report, which we couldn't
+    # verify, says Claude Code drops a result's image when it also has
+    # structured content. So the facts are JSON in a text block.
+    @server.tool(
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True),
+        structured_output=False,
+    )
+    def render_chart(
+        ticker: Annotated[
+            str,
+            Field(description="One ticker in Yahoo's format: AAPL, ASML.AS."),
+        ],
+        count: Annotated[
+            int,
+            Field(
+                ge=MIN_CHART_SESSIONS,
+                le=MAX_CHART_SESSIONS,
+                description="How many of the newest closed sessions to draw.",
+            ),
+        ] = 120,
+    ) -> list[str | Image]:
+        """
+        Draw a ticker's newest closed daily sessions as one image: candles, the
+        SMA 20, 50 and 200, and volume below. Returns the facts as JSON and the
+        image, and saves it at path for the operator to open. Use it to check
+        your reading of the numbers; it isn't a signal of its own.
+        """
+        listing, candles, _, is_current, warning = _snapshot(
+            "render_chart", cache, ticker, sys.maxsize
+        )
+        ticker = listing.ticker
+        indicators = calculate_indicators(candles)
+        averages = {
+            20: indicators.sma_20,
+            50: indicators.sma_50,
+            200: indicators.sma_200,
+        }
+        values = {p: block.value if block else None for p, block in averages.items()}
+        drawn = candles[-count:]
+        png = draw_candlestick_chart(
+            candles,
+            count,
+            [period for period, block in averages.items() if block],
+            chart_title(
+                ticker,
+                listing.name,
+                listing.currency,
+                drawn[-1].date,
+                stale=not is_current,
+            ),
+        )
+        path = _save_chart(charts_dir, ticker, png)
+        logger.info(
+            f"render_chart {ticker}: {len(drawn)} sessions, current={is_current}"
+        )
+        result = ChartResult(
+            ticker=ticker,
+            name=listing.name,
+            currency=listing.currency,
+            exchange=listing.exchange,
+            path=str(path),
+            sessions=len(drawn),
+            start=drawn[0].date.isoformat(),
+            end=drawn[-1].date.isoformat(),
+            close=indicators.close,
+            sma_20=values[20],
+            sma_50=values[50],
+            sma_200=values[200],
+            is_current=is_current,
+            warning=warning,
+            note=_chart_note(
+                drawn,
+                count,
+                len(candles),
+                [period for period, block in averages.items() if not block],
+            ),
+        )
+        return [result.model_dump_json(), Image(data=png, format="png")]
 
     @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def get_support_resistance(
@@ -4290,4 +4453,5 @@ def main() -> None:
         market_config,
         screen_config,
         assets_dir / EVENTS_FILE,
+        assets_dir / CHARTS_DIR,
     ).run()
