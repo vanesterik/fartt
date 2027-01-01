@@ -40,6 +40,7 @@ EVENTS_TOOL = "get_macro_events"
 SECTOR_TOOL = "get_sector_strength"
 FUNDAMENTALS_TOOL = "get_fundamentals"
 PEERS_TOOL = "compare_peers"
+ESTIMATE_TOOL = "estimate_value"
 COMPANY_EVENTS_TOOL = "get_events"
 SCREEN_TOOL = "screen"
 PROCEDURE_TOOL = "get_analysis_procedure"
@@ -89,7 +90,7 @@ STEPS: tuple[Step, ...] = (
         4,
         "Fundamental analysis",
         "Is the business sound and fairly valued?",
-        (FUNDAMENTALS_TOOL, PEERS_TOOL, COMPANY_EVENTS_TOOL),
+        (FUNDAMENTALS_TOOL, PEERS_TOOL, ESTIMATE_TOOL, COMPANY_EVENTS_TOOL),
         detail=(
             "Report the margins, growth, debt and valuation, how old the figures "
             "are, and each warning sign in `signs` with the numbers behind it. A "
@@ -100,6 +101,9 @@ STEPS: tuple[Step, ...] = (
             "most of them come from the other market. The peers are compared on "
             "the current period and the past on fiscal years, so the stock's two "
             "values can differ. "
+            f"Call `{ESTIMATE_TOOL}` once, with its default assumptions: report "
+            "the range of cash flow growth the price assumes beside the revenue "
+            "growth achieved, as context. "
             "Then report the next earnings date, whether it's an estimate, the "
             "sessions until it, and the ex-dividend dates. A report makes a stop "
             "much less reliable, but doesn't say which way the stock will go. "
@@ -199,6 +203,8 @@ TOOL_SIGNALS: dict[str, tuple[str, ...]] = {
     SECTOR_TOOL: (),
     FUNDAMENTALS_TOOL: ("fundamentals",),
     PEERS_TOOL: ("fundamentals",),
+    # The growth a price assumes is context, not evidence.
+    ESTIMATE_TOOL: (),
     COMPANY_EVENTS_TOOL: ("earnings",),
     "get_trend": ("trend",),
     "get_indicators": ("moving_averages", "rsi", "macd", "volume", "atr"),
@@ -234,8 +240,10 @@ _REPORT_DETAILS = (
     ),
     (
         "the main figures and how old they are; the valuation against its peers, "
-        "named, and its own past; each warning sign, or that none "
-        "of the rules fired; how the fundamentals weighed in the call; the next "
+        "named, and its own past; in one or two plain sentences, the range "
+        "of growth the price assumes beside the revenue growth achieved, with "
+        "the discount rate, or why there's no estimate; each warning sign, or "
+        "that none of the rules fired; how the fundamentals weighed in the call; the next "
         "earnings date and how it weighed; the ex-dividend dates; what is stale, "
         "failed or unknown, and why."
     ),
@@ -350,6 +358,8 @@ fundamentals couldn't be judged, and record no `fundamentals` signal.
 - `{PEERS_TOOL}` fails, or a part of it is null or stale: report the reason, \
 weigh what is there, and still make the call. Never pick peers or typical ratios \
 from your own knowledge.
+- `{ESTIMATE_TOOL}` fails or gives no estimate: report the reason and still \
+make the call. Never fill in an estimate of your own.
 - `{COMPANY_EVENTS_TOOL}` fails, or its `warning` says the earnings date is \
 unknown: report the reason, say in the reasoning that the earnings date is \
 unknown, and record no `earnings` signal.
@@ -383,6 +393,9 @@ call.
 has no signal of its own, and is never the only reason for a `buy` or a `pass`. \
 A low valuation while `{FUNDAMENTALS_TOOL}` shows falling profit or revenue is \
 named as a possible value trap, not as evidence for a `buy`.
+- The growth `{ESTIMATE_TOOL}` says the price assumes is context: it never \
+counts for or against a call, has no signal and isn't part of the \
+`fundamentals` signal, and the reasoning doesn't use it as evidence.
 - Earnings inside the horizon, or an estimated date that may fall inside it (the \
 `warning` of `{COMPANY_EVENTS_TOOL}` says so), are evidence against a `buy`, not \
 a ban. A `buy`'s reasoning names the date and says why the stock is worth holding \

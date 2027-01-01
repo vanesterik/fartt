@@ -249,6 +249,7 @@ def test_procedure_tools_names_every_tool_the_prompt_uses() -> None:
         "get_sector_strength",
         "get_fundamentals",
         "compare_peers",
+        "estimate_value",
         "get_events",
         "get_decisions",
         "get_trend",
@@ -363,11 +364,17 @@ def test_the_view_weighs_the_market_too() -> None:
 
 def test_step_4_reads_the_fundamentals_then_the_events() -> None:
     # @AC1
-    assert STEPS[3].tools == ("get_fundamentals", "compare_peers", "get_events")
+    assert STEPS[3].tools == (
+        "get_fundamentals",
+        "compare_peers",
+        "estimate_value",
+        "get_events",
+    )
     text = step_text(4)
     assert (
         'Call `get_fundamentals(ticker="ASML.AS")`, then '
         '`compare_peers(ticker="ASML.AS")`, then '
+        '`estimate_value(ticker="ASML.AS")`, then '
         '`get_events(ticker="ASML.AS")`.' in text
     )
     assert "how old the figures are" in text
@@ -724,3 +731,43 @@ def test_the_report_has_the_comparison() -> None:
         report.index("**Fundamentals and events**") : report.index("**Evidence for**")
     ]
     assert "against its peers, named, and its own past" in text
+
+
+def test_step_4_estimates_once_with_the_default_assumptions() -> None:
+    # @AC7
+    text = step_text(4)
+    assert "Call `estimate_value` once, with its default assumptions" in text
+    assert (
+        "the range of cash flow growth the price assumes beside the revenue growth "
+        "achieved, as context" in text
+    )
+
+
+def test_the_report_has_the_growth_the_price_assumes() -> None:
+    # @AC7
+    report = section("Report")
+    text = report[
+        report.index("**Fundamentals and events**") : report.index("**Evidence for**")
+    ]
+    assert "in one or two plain sentences" in text
+    assert "the price assumes beside the revenue growth achieved" in text
+    assert "with the discount rate, or why there's no estimate" in text
+
+
+def test_the_estimate_is_context_without_a_signal() -> None:
+    # @AC8
+    rules = section("Decision rules")
+    (rule,) = [x for x in rules.splitlines() if "`estimate_value`" in x]
+    assert "is context: it never counts for or against a call" in rule
+    assert "has no signal and isn't part of the `fundamentals` signal" in rule
+    assert "the reasoning doesn't use it as evidence" in rule
+    assert TOOL_SIGNALS["estimate_value"] == ()
+
+
+def test_a_missing_estimate_never_stops_a_call() -> None:
+    # @AC8
+    stale = section("Stale data")
+    (line,) = [x for x in stale.splitlines() if x.startswith("- `estimate_value`")]
+    assert "fails or gives no estimate: report the reason" in line
+    assert "still make the call" in line
+    assert "Never fill in an estimate of your own" in line
