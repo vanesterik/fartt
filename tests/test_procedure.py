@@ -248,6 +248,7 @@ def test_procedure_tools_names_every_tool_the_prompt_uses() -> None:
         "get_macro_events",
         "get_sector_strength",
         "get_fundamentals",
+        "compare_peers",
         "get_events",
         "get_decisions",
         "get_trend",
@@ -276,7 +277,7 @@ def test_the_plan_section_reports_the_plan_or_why_there_is_none() -> None:
 
 @pytest.mark.parametrize("source", ["screen", "named"])
 def test_the_prompt_stays_readable_in_one_go(source: Source) -> None:
-    assert len(analysis_prompt("ASML.AS", source).split()) < 2000
+    assert len(analysis_prompt("ASML.AS", source).split()) < 2250
 
 
 @pytest.mark.parametrize(
@@ -362,10 +363,11 @@ def test_the_view_weighs_the_market_too() -> None:
 
 def test_step_4_reads_the_fundamentals_then_the_events() -> None:
     # @AC1
-    assert STEPS[3].tools == ("get_fundamentals", "get_events")
+    assert STEPS[3].tools == ("get_fundamentals", "compare_peers", "get_events")
     text = step_text(4)
     assert (
         'Call `get_fundamentals(ticker="ASML.AS")`, then '
+        '`compare_peers(ticker="ASML.AS")`, then '
         '`get_events(ticker="ASML.AS")`.' in text
     )
     assert "how old the figures are" in text
@@ -683,3 +685,42 @@ def test_the_opening_says_which_source_to_pass_on() -> None:
     assert opening_tools() == {"screen", "get_analysis_procedure"}
     for tool in opening_tools():
         assert tool in OPENING
+
+
+def test_step_4_reports_the_comparison() -> None:
+    # @AC7
+    text = step_text(4)
+    assert "against the peers' median and against its own past" in text
+    assert "name the peers" in text
+    assert "when most of them come from the other market" in text
+
+
+def test_the_comparison_is_part_of_the_fundamentals_signal() -> None:
+    # @AC7
+    rules = section("Decision rules")
+    rule = rules[rules.index("- The comparison of") : rules.index("- Earnings inside")]
+    assert "counts as part of the `fundamentals` signal" in rule
+    assert "has no signal of its own" in rule
+    assert "never the only reason for a `buy` or a `pass`" in rule
+    assert "falling profit or revenue" in rule
+    assert "a possible value trap, not as evidence for a `buy`" in rule
+    assert TOOL_SIGNALS["compare_peers"] == ("fundamentals",)
+
+
+def test_a_failed_comparison_never_stops_a_call() -> None:
+    # @AC8
+    stale = section("Stale data")
+    (line,) = [x for x in stale.splitlines() if x.startswith("- `compare_peers`")]
+    assert "fails, or a part of it is null" in line
+    assert "report the reason" in line
+    assert "still make the call" in line
+    assert "Never pick peers or typical ratios from your own knowledge" in line
+
+
+def test_the_report_has_the_comparison() -> None:
+    # @AC7
+    report = section("Report")
+    text = report[
+        report.index("**Fundamentals and events**") : report.index("**Evidence for**")
+    ]
+    assert "against its peers, named, and its own past" in text
