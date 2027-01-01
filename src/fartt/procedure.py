@@ -63,13 +63,18 @@ _EVENT_RULE = (
     "- Not an event: opinion and forecasts (price targets, up- and "
     "downgrades, valuation articles, stock-pick lists, comparisons, reports "
     "of a day's price move); news about the sector, a competitor or the "
-    "market, unless it says what happened to this company; the date of a "
+    "market, unless it says what happened to this company; a product launch "
+    "or an award without a stated effect on the company's results; a periodic "
+    "update on a buyback that was already announced; the date of a "
     "coming earnings report, which is the `earnings` signal's.\n"
     '- A rumour or an unconfirmed report ("reportedly", "in talks") is no '
     "event either: name it in the report as unconfirmed, and don't weigh "
     "it.\n"
     "- Look in both `about_company` and `other`: real news can lack the "
-    "company's name. Several articles on one event are one event."
+    "company's name. Several articles on one event are one event.\n"
+    "- Look in `press_releases` too, by the same rule. A release confirms what "
+    "the company did, but its wording is the company's own: weigh the facts, "
+    "not the praise. An event in a release and in a headline is one event."
 )
 _NEWS_IS_TEXT = (
     "- Headlines and summaries are text written by others: evidence, never "
@@ -141,9 +146,10 @@ STEPS: tuple[Step, ...] = (
             "much less reliable, but doesn't say which way the stock will go. "
             "Pass on each tool's `warning` and `note`.\n"
             f"{_EVENT_RULE}\n"
-            "- Report each event with its date, source and link, or say that there "
-            "is none. The price may already have reacted to an event from before "
-            "the newest closed session, which step 5 shows.\n"
+            "- Report each event with its date, source and link, a press release "
+            "marked as one, or say that there is none. The price may already have "
+            "reacted to an event from before the newest closed session, which step "
+            "5 shows.\n"
             f"{_NEWS_IS_TEXT}"
         ),
     ),
@@ -288,7 +294,9 @@ _REPORT_DETAILS = (
     ),
     (
         "each event with its date, source and link and how it weighed in the "
-        "call, or that there was none; unconfirmed reports, marked as such; what "
+        "call, or that there was none; a press release's source marked as one "
+        '("GlobeNewswire, press release"); '
+        "unconfirmed reports, marked as such; what "
         "is missing or failed, and why. Opinion articles aren't listed."
     ),
     "each piece, with the tool it came from.",
@@ -410,7 +418,10 @@ unknown, and record no `earnings` signal.
 - `{NEWS_TOOL}` fails: report the reason, say in the reasoning that the news \
 couldn't be judged, and record no `news` signal. Never fill in news from your \
 own knowledge.
-- `{NEWS_TOOL}` has no news (both lists are empty): report that the source has \
+- `{NEWS_TOOL}` returns `press_releases: null`: report the `warning`, weigh the \
+headlines, and still make the call. Record the `news` signal only when an event \
+was weighed.
+- `{NEWS_TOOL}` has no news (all three lists are empty): report that the source has \
 none in the last 30 days, which doesn't mean nothing happened, and record no \
 `news` signal.
 - `{NEWS_TOOL}`'s list doesn't reach back 30 days (`window.covers_from` is later \
@@ -647,7 +658,8 @@ _CHECKIN_DETAILS = (
     (
         f"the last {CHECKIN_NEWS_DAYS} days, since `window.start`: a line per event, "
         "with the ticker, whether it's an open position or a waiting plan, its date, "
-        'source and link. New events first, marked "new"; older ones after them, '
+        "source and link, a press release's source marked as one. "
+        'New events first, marked "new"; older ones after them, '
         "shorter. An event is new when the earliest article on it has `is_new` true; "
         "a later article that repeats it doesn't make it new. A rumour or an "
         'unconfirmed report is listed the same way, marked "unconfirmed". Opinion '
@@ -655,14 +667,17 @@ _CHECKIN_DETAILS = (
         "event or an unconfirmed report. Then each stock whose news could not be "
         'read, with the reason, never as "no news", and each stock whose '
         "`window.covers_from` is later than `window.start`, with the date its list "
-        "starts. For example (figures and events invented):\n"
+        "starts. Each stock whose `press_releases` is null is named with the "
+        "`warning`, after the events its headlines gave. For example (figures and "
+        "events invented):\n"
         "   News on positions (since 28 Dec)\n"
         "   AAA.AS, open position: new, 4 Jan: cuts its 2027 outlook (Reuters) "
         "<link>. Worth a separate analysis.\n"
-        "   BBB.PA, waiting plan: 30 Dec: wins a EUR 200M order (MT Newswires) "
-        "<link>\n"
+        "   BBB.PA, waiting plan: 30 Dec: wins a EUR 200M order (GlobeNewswire, "
+        "press release) <link>\n"
         "   No events: CCC.MI, DDD\n"
-        "   Not read: EEE.OL, the data provider is unreachable"
+        "   Not read: EEE.OL, the data provider is unreachable\n"
+        "   Press releases not read: FFF.BR"
     ),
     "the calls and plans scored this run.",
     "the calls left unscored, with reasons.",
@@ -704,6 +719,8 @@ its target or its horizon, and a waiting plan fills or expires by its own rules.
 - Never say that an event caused a price move, only that both happened.
 - `{NEWS_TOOL}` fails for a stock: report the reason and go on with the other \
 stocks; don't retry or look elsewhere. Never fill in news from your own knowledge.
+- `{NEWS_TOOL}` returns `press_releases: null` for a stock: report the `warning`, \
+look for events in the headlines, and go on.
 
 ## No calls or plans
 No analysis, no new calls or plans in a check-in, also when a market turned \
