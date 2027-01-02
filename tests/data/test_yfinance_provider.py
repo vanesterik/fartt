@@ -464,6 +464,61 @@ def test_duplicate_session_rows_keep_the_last() -> None:
     assert [(c.date, c.close) for c in history.candles] == [(date(2026, 10, 28), 11.0)]
 
 
+def twice(first: list[float], later: list[float]) -> pd.DataFrame:
+    """Two rows for the session of 2026-10-28, `first` at midnight."""
+    return frame([("2026-10-28 00:00", first), ("2026-10-28 15:59", later)])
+
+
+@pytest.mark.parametrize(
+    ("first", "later", "kept"),
+    [
+        (0.5, 0.0, 0.5),  # @AC1
+        (0.0, 0.5, 0.5),  # @AC2
+        (0.5, 0.5, 0.5),  # @AC3
+        (0.5, 0.6, 0.6),
+        (0.5, float("nan"), 0.5),
+    ],
+)
+def test_a_dividend_on_either_row_of_a_session_is_kept_once(
+    first: float, later: float, kept: float
+) -> None:
+    rows = twice(row(10.0, dividend=first), row(11.0, dividend=later))
+    provider, _ = provider_for(FakeTicker(rows))
+
+    history = provider.history("AAPL", None)
+
+    assert history.dividends == [Dividend(date(2026, 10, 28), kept)]
+    assert history.splits == []
+    assert [(c.date, c.close) for c in history.candles] == [(date(2026, 10, 28), 11.0)]
+
+
+@pytest.mark.parametrize(
+    ("first", "later", "kept"),
+    [(4.0, 0.0, 4.0), (0.0, 4.0, 4.0), (4.0, 4.0, 4.0), (4.0, 2.0, 2.0)],
+)
+def test_a_split_on_either_row_of_a_session_is_kept_once(
+    first: float, later: float, kept: float
+) -> None:  # @AC4
+    rows = twice(row(10.0, split=first), row(11.0, split=later))
+    provider, _ = provider_for(FakeTicker(rows))
+
+    history = provider.history("AAPL", None)
+
+    assert history.splits == [Split(date(2026, 10, 28), kept)]
+    assert history.dividends == []
+
+
+def test_a_dividend_and_a_split_on_different_rows_are_both_kept() -> None:
+    # @AC1 @AC4
+    rows = twice(row(10.0, dividend=0.5), row(11.0, split=4.0))
+    provider, _ = provider_for(FakeTicker(rows))
+
+    history = provider.history("AAPL", None)
+
+    assert history.dividends == [Dividend(date(2026, 10, 28), 0.5)]
+    assert history.splits == [Split(date(2026, 10, 28), 4.0)]
+
+
 def test_a_frame_without_price_columns_is_unavailable() -> None:
     rows = frame([("2026-10-28", row(10.0))]).drop(columns=["Open"])
     provider, _ = provider_for(FakeTicker(rows))

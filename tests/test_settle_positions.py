@@ -456,6 +456,53 @@ async def test_a_run_on_the_split_day_settles_as_one_after_the_close(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("first", "later"),
+    [(0.5, 0.0), (0.0, 0.5), (0.5, 0.5)],  # @AC1, @AC2, @AC3
+)
+async def test_a_dividend_on_either_row_of_a_session_is_in_the_result(
+    tmp_path: Path, first: float, later: float
+) -> None:
+    # @AC5: Yahoo sends the ex-dividend session twice while the position is open.
+    ex_date = after(B, 3)
+    candles = asml(
+        {
+            after(B, 2): (101.0, 102.0, 99.5, 101.0),
+            after(B, 4): (98.0, 99.0, 94.0, 96.0),
+        }
+    ).candles
+    rows = [
+        (
+            f"{c.date} 17:30",
+            [*c[1:5], c.close, c.volume, later if c.date == ex_date else 0.0, 0.0],
+        )
+        for c in candles
+    ]
+    midnight = [101.0, 102.0, 100.5, 101.5, 101.5, 7.0, first, 0.0]
+    rows.append((f"{ex_date} 00:00", midnight))
+    ticker = FakeTicker(
+        frame(rows, "Europe/Amsterdam"),
+        info={"currency": "EUR", "quoteType": "EQUITY", "longName": "ASML"},
+    )
+    yahoo_twice = YFinanceProvider(
+        ticker_factory=lambda _: ticker, clock=lambda: AFTER_CLOSE
+    )
+    cache = StockCache(yahoo_twice, tmp_path, clock=lambda: AFTER_CLOSE)
+    (call_,) = seed(cache, planned_call(B))
+    assert call_.plan is not None
+
+    content = (await settle_positions(cache)).structured_content
+
+    (closed,) = content["closed"]
+    assert closed["reason"] == "stop"
+    assert closed["dividends"] == round(call_.plan.shares * 0.5, 2)
+    served = await call(cache, {"ticker": "ASML.AS", "count": 60})
+    assert [r for r in served.structured_content["rows"] if r[0] == str(ex_date)] == [
+        [str(ex_date), *QUIET, 1000.0]
+    ]
+
+
+@pytest.mark.anyio
 async def test_without_plans_the_lists_are_empty_with_a_note(tmp_path: Path) -> None:
     # @AC13
     cache = cache_for(fake(), tmp_path)
