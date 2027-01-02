@@ -896,6 +896,31 @@ def refuse_when_unknown(kill_switch: KillSwitch, unpriced: Sequence[str]) -> Non
     )
 
 
+def refuse_when_held(
+    ticker: str, name: str, portfolio: Portfolio, names: Mapping[str, str]
+) -> None:
+    """
+    `PlanRefused` while an open position or a waiting plan is on the same
+    company as `ticker`: the same ticker, or the same full `name` in `names`.
+
+    """
+    taken = [("an open position in", p.id, p.ticker) for p in portfolio.open]
+    taken += [("a waiting plan on", p.id, p.ticker) for p in portfolio.waiting]
+    same = [
+        f"{what} {held} (call #{id_})"
+        for what, id_, held in taken
+        if held == ticker or names.get(held) == name
+    ]
+    if not same:
+        return
+    raise PlanRefused(
+        f"{name} ({ticker}) is already in the portfolio: {', '.join(same)}. "
+        "The position limit holds per company, over all its listings, so no "
+        "second plan is made until that position closes or that order expires. "
+        "Meanwhile, record nothing for a buy and say why in the report."
+    )
+
+
 def refuse_beyond_open_positions(limits: PositionLimit) -> None:
     """
     `PlanRefused` when the open positions and waiting plans together leave
