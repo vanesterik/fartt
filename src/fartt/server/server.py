@@ -5,6 +5,7 @@ from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Literal, NamedTuple
 from uuid import uuid4
@@ -90,6 +91,7 @@ from fartt.journal import (
     Fill,
     Journal,
     Leg,
+    PlanScore,
     Positions,
     Score,
     Signal,
@@ -1815,6 +1817,88 @@ def _settle(
     return Settlement(result, unreachable | set(unlisted), reader, skipped)
 
 
+class _ScoringRun(NamedTuple):
+    """What one run scores its calls and plans from, and where it stores them."""
+
+    journal: Journal
+    reader: _CachedReader
+    unreachable: set[str]  # Tickers the provider couldn't answer for
+    unlisted: dict[str, str]  # Why a ticker can't be served at all
+    skipped: dict[str, set[date]]  # Sessions never published, per ticker
+
+    def score_call(self, decision: Decision, pair: str | None) -> Score:
+        """`scoring.score_call` on the cached data, `pair` its exchange rate."""
+        candles = self.reader.candles
+        score = score_call(
+            decision,
+            candles(decision.ticker),
+            self.reader.dividends(decision.ticker),
+            candles(BENCHMARK),
+            candles(pair) if pair else None,
+            self._now(),
+            self.reader.awaited_from(decision.ticker, self.unreachable),
+            self.reader.awaited_from(BENCHMARK, self.unreachable),
+        )
+        self._note_carried(decision.ticker, score.start, score.end)
+        self._note_carried(BENCHMARK, score.benchmark.start, score.benchmark.end)
+        return score
+
+    def score_plan(self, decision: Decision, fill: Fill, exit: Exit) -> PlanScore:
+        """`scoring.score_plan` on the cached data."""
+        score = score_plan(
+            decision,
+            fill,
+            exit,
+            self.reader.candles(BENCHMARK),
+            self._now(),
+            self.reader.awaited_from(BENCHMARK, self.unreachable),
+        )
+        self._note_carried(BENCHMARK, score.benchmark.start, score.benchmark.end)
+        return score
+
+    def store[S: (Score, PlanScore)](
+        self,
+        decision_id: int,
+        tickers: Iterable[str],
+        calculate: Callable[[], S],
+        append: Callable[[S], S | None],
+    ) -> S | str | None:
+        """
+        Work out one score, which needs `tickers`, and store it: the score as
+        stored, `None` when another run stored it in the meantime, or the
+        reason it can't be scored yet. A journal that can't be read or
+        written is a ToolError.
+
+        """
+        for ticker in tickers:
+            if ticker in self.unlisted:
+                return self.unlisted[ticker]
+        try:
+            score = calculate()
+        except Unscorable as error:
+            if error.ticker in self.unreachable:
+                return f"{error} (the provider is unreachable)"
+            return str(error)
+        try:
+            return append(score)
+        except CACHE_ERRORS as error:
+            logger.error(f"score_decisions #{decision_id}: {error}")
+            raise ToolError(
+                f"The journal at {self.journal.path} can't be read or "
+                f"written: {error}. Scores stored before this call "
+                "stay stored. The operator must fix the file; the "
+                "server never rewrites it."
+            ) from error
+
+    def _now(self) -> datetime:
+        return self.reader.cache.clock().replace(microsecond=0)
+
+    def _note_carried(self, ticker: str, *legs: Leg) -> None:
+        self.skipped.setdefault(ticker, set()).update(
+            closes_carried(self.reader.candles(ticker), *legs)
+        )
+
+
 def _score_due(cache: StockCache, journal: Journal) -> ScoreResult:
     """
     Score every open call whose horizon has passed and every closed plan
@@ -1850,77 +1934,55 @@ def _score_due(cache: StockCache, journal: Journal) -> ScoreResult:
     if unscored_exits:
         needed[BENCHMARK] = None
     unreachable, unlisted = _update_all("score_decisions", cache, needed)
+    skipped: dict[str, set[date]] = {}
     # Each ticker's candles and dividends are read once per run too.
-    reader = _CachedReader("score_decisions", cache)
-    candles, dividends = reader.candles, reader.dividends
+    run = _ScoringRun(
+        journal,
+        _CachedReader("score_decisions", cache),
+        unreachable,
+        unlisted,
+        skipped,
+    )
 
     scored: list[ScoredCall] = []
     not_scored: list[NotScoredCall] = []
     raced = 0
-    skipped: dict[str, set[date]] = {}
-
-    def note_carried(ticker: str, *legs: Leg) -> None:
-        skipped.setdefault(ticker, set()).update(closes_carried(candles(ticker), *legs))
-
     for decision in due:
         pair = fx_pair(decision.currency)
-        tickers = [decision.ticker, BENCHMARK] + ([pair] if pair else [])
-        reason = next((unlisted[t] for t in tickers if t in unlisted), None)
-        if reason is None:
-            try:
-                score = score_call(
-                    decision,
-                    candles(decision.ticker),
-                    dividends(decision.ticker),
-                    candles(BENCHMARK),
-                    candles(pair) if pair else None,
-                    cache.clock().replace(microsecond=0),
-                    reader.awaited_from(decision.ticker, unreachable),
-                    reader.awaited_from(BENCHMARK, unreachable),
-                )
-            except Unscorable as error:
-                reason = str(error)
-                if error.ticker in unreachable:
-                    reason += " (the provider is unreachable)"
-            else:
-                note_carried(decision.ticker, score.start, score.end)
-                note_carried(BENCHMARK, score.benchmark.start, score.benchmark.end)
-                try:
-                    stored = journal.append_score(score)
-                except CACHE_ERRORS as error:
-                    logger.error(f"score_decisions #{decision.id}: {error}")
-                    raise ToolError(
-                        f"The journal at {journal.path} can't be read or "
-                        f"written: {error}. Scores stored before this call "
-                        "stay stored. The operator must fix the file; the "
-                        "server never rewrites it."
-                    ) from error
-                if stored is None:
-                    raced += 1  # Another run scored it in the meantime.
-                else:
-                    scored.append(
-                        ScoredCall(
-                            id=decision.id,
-                            ticker=decision.ticker,
-                            direction=decision.direction,
-                            decision_session=decision.decision_session,
-                            horizon_ends=decision.horizon_ends,
-                            return_=stored.return_,
-                            benchmark_return=stored.benchmark.return_,
-                            excess_return=stored.excess_return,
-                            right=stored.right,
-                        )
-                    )
-                continue
-        logger.warning(f"score_decisions #{decision.id} {decision.ticker}: {reason}")
-        not_scored.append(
-            NotScoredCall(
-                id=decision.id,
-                ticker=decision.ticker,
-                horizon_ends=decision.horizon_ends,
-                reason=reason,
-            )
+        outcome = run.store(
+            decision.id,
+            [decision.ticker, BENCHMARK] + ([pair] if pair else []),
+            partial(run.score_call, decision, pair),
+            journal.append_score,
         )
+        if outcome is None:
+            raced += 1
+        elif isinstance(outcome, str):
+            logger.warning(
+                f"score_decisions #{decision.id} {decision.ticker}: {outcome}"
+            )
+            not_scored.append(
+                NotScoredCall(
+                    id=decision.id,
+                    ticker=decision.ticker,
+                    horizon_ends=decision.horizon_ends,
+                    reason=outcome,
+                )
+            )
+        else:
+            scored.append(
+                ScoredCall(
+                    id=decision.id,
+                    ticker=decision.ticker,
+                    direction=decision.direction,
+                    decision_session=decision.decision_session,
+                    horizon_ends=decision.horizon_ends,
+                    return_=outcome.return_,
+                    benchmark_return=outcome.benchmark.return_,
+                    excess_return=outcome.excess_return,
+                    right=outcome.right,
+                )
+            )
 
     plans_scored: list[ScoredPlan] = []
     plans_not_scored: list[NotScoredPlan] = []
@@ -1928,62 +1990,39 @@ def _score_due(cache: StockCache, journal: Journal) -> ScoreResult:
     for exit in unscored_exits:
         decision = by_id[exit.decision_id]
         fill = positions.fills[exit.decision_id]
-        reason = unlisted.get(BENCHMARK)
-        if reason is None:
-            try:
-                plan_score = score_plan(
-                    decision,
-                    fill,
-                    exit,
-                    candles(BENCHMARK),
-                    cache.clock().replace(microsecond=0),
-                    reader.awaited_from(BENCHMARK, unreachable),
-                )
-            except Unscorable as error:
-                reason = str(error)
-                if error.ticker in unreachable:
-                    reason += " (the provider is unreachable)"
-            else:
-                note_carried(
-                    BENCHMARK, plan_score.benchmark.start, plan_score.benchmark.end
-                )
-                try:
-                    stored_plan = journal.append_plan_score(plan_score)
-                except CACHE_ERRORS as error:
-                    logger.error(f"score_decisions #{decision.id}: {error}")
-                    raise ToolError(
-                        f"The journal at {journal.path} can't be read or "
-                        f"written: {error}. Scores stored before this call "
-                        "stay stored. The operator must fix the file; the "
-                        "server never rewrites it."
-                    ) from error
-                if stored_plan is None:
-                    plans_raced += 1  # Another run scored it in the meantime.
-                else:
-                    plans_scored.append(
-                        ScoredPlan(
-                            id=decision.id,
-                            ticker=decision.ticker,
-                            fill_session=fill.session,
-                            exit_session=exit.session,
-                            reason=exit.reason,
-                            return_=stored_plan.return_,
-                            benchmark_return=stored_plan.benchmark.return_,
-                            excess_return=stored_plan.excess_return,
-                            hit=stored_plan.hit,
-                            realised_r=stored_plan.realised_r,
-                        )
-                    )
-                continue
-        logger.warning(f"score_decisions plan #{decision.id}: {reason}")
-        plans_not_scored.append(
-            NotScoredPlan(
-                id=decision.id,
-                ticker=decision.ticker,
-                exit_session=exit.session,
-                reason=reason,
-            )
+        outcome = run.store(
+            decision.id,
+            [BENCHMARK],
+            partial(run.score_plan, decision, fill, exit),
+            journal.append_plan_score,
         )
+        if outcome is None:
+            plans_raced += 1
+        elif isinstance(outcome, str):
+            logger.warning(f"score_decisions plan #{decision.id}: {outcome}")
+            plans_not_scored.append(
+                NotScoredPlan(
+                    id=decision.id,
+                    ticker=decision.ticker,
+                    exit_session=exit.session,
+                    reason=outcome,
+                )
+            )
+        else:
+            plans_scored.append(
+                ScoredPlan(
+                    id=decision.id,
+                    ticker=decision.ticker,
+                    fill_session=fill.session,
+                    exit_session=exit.session,
+                    reason=exit.reason,
+                    return_=outcome.return_,
+                    benchmark_return=outcome.benchmark.return_,
+                    excess_return=outcome.excess_return,
+                    hit=outcome.hit,
+                    realised_r=outcome.realised_r,
+                )
+            )
 
     logger.info(
         f"score_decisions: {len(scored)} scored, {len(not_scored)} not scored, "
