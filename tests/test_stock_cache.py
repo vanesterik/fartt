@@ -388,12 +388,14 @@ def test_a_rebuild_without_candles_keeps_the_cache_and_is_tried_again(
         with pytest.raises(ProviderUnavailable, match="No candles for AAPL"):
             cache.update("AAPL")
         assert cached_files(cache) == files
+        assert cache.awaits_rebuild("aapl")
     assert cache.latest("AAPL", 10) == before
     assert cache.events("AAPL") == events
 
     provider.empty_full_history = False
 
     assert cache.update("AAPL").rebuilt is not None
+    assert not cache.awaits_rebuild("AAPL")
     assert cache.latest("AAPL", 10) == provider.histories["AAPL"].candles
     assert cache.events("AAPL")[1] == provider.histories["AAPL"].splits
     assert cache.update("AAPL") == UpdateResult(0, None, False)

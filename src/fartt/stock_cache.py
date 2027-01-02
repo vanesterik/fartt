@@ -98,6 +98,7 @@ class StockCache:
         self.provider = provider
         self._root = assets_dir / "stocks"
         self.clock = clock
+        self._unrebuilt: set[str] = set()  # Their last rebuild got no candles
 
     def directory(self, ticker: str) -> Path:
         # calendar_for normalises the ticker and rejects any that names no
@@ -107,6 +108,15 @@ class StockCache:
 
     def newest_closed_session(self, ticker: str) -> date:
         return newest_closed_session(calendar_for(ticker), self.clock())
+
+    def awaits_rebuild(self, ticker: str) -> bool:
+        """
+        Whether the provider's last answer to a rebuild of the ticker was a
+        history without candles. What's cached is contradicted then, so it
+        isn't current, whatever its last session, until an update succeeds.
+
+        """
+        return normalise_ticker(ticker) in self._unrebuilt
 
     def update(self, ticker: str) -> UpdateResult:
         """
@@ -150,6 +160,7 @@ class StockCache:
             if last.date >= self.newest_closed_session(ticker) and not _gap(
                 exchange, cached, since
             ):
+                self._unrebuilt.discard(ticker)
                 return UpdateResult(0, None, False)
 
             history = self.provider.history(ticker, since)
@@ -175,6 +186,7 @@ class StockCache:
             if new:
                 merged = sorted([*cached, *new], key=lambda c: c.date)
                 _replace(candles_path, CANDLE_COLUMNS, map(_candle_row, merged))
+            self._unrebuilt.discard(ticker)
             return UpdateResult(len(new), None, True)
 
     def latest(self, ticker: str, count: int) -> list[Candle]:
@@ -275,6 +287,7 @@ class StockCache:
         history = self.provider.history(ticker, None)
         if not history.candles:
             # The cache holds candles, so an answer without any is no answer.
+            self._unrebuilt.add(ticker)
             raise ProviderUnavailable(f"No candles for {ticker} in its full history")
         self._write_all(ticker, listing, history, late)
         return UpdateResult(len(history.candles), reason, True)
@@ -330,6 +343,7 @@ class StockCache:
             directory / "candles.csv", CANDLE_COLUMNS, map(_candle_row, history.candles)
         )
         (directory / REBUILDING).unlink(missing_ok=True)
+        self._unrebuilt.discard(ticker)
 
 
 # In a ticker's folder while a rebuild that has to finish is being written.

@@ -360,12 +360,21 @@ def _current_rate(
 
 
 def _staleness(
-    decision: Decision, last: date, now: datetime, not_updated: AbstractSet[str]
+    decision: Decision,
+    last: date,
+    now: datetime,
+    not_updated: AbstractSet[str],
+    contradicted: bool,
 ) -> str | None:
     newest = newest_closed_session(decision.exchange, now)
-    if last >= newest:
-        return None
     ticker = decision.ticker
+    if last >= newest:
+        if not contradicted:
+            return None
+        return (
+            f"The data provider gave no prices when {ticker}'s history had to be "
+            f"rebuilt, so its close of {last.isoformat()} may be out of date."
+        )
     if ticker in not_updated:
         behind = len(sessions_in_range(decision.exchange, last, newest)) - 1
         return (
@@ -402,6 +411,7 @@ def _hold(
     costs: Costs,
     now: datetime,
     not_updated: AbstractSet[str],
+    contradicted: bool,
 ) -> _Valued:
     candles = market.candles.get(decision.ticker, [])
     splits = market.splits.get(decision.ticker, [])
@@ -413,7 +423,7 @@ def _hold(
     if candles:
         last_session = candles[-1].date
         close = round(candles[-1].close, PRICE_DECIMALS)
-        stale = _staleness(decision, last_session, now, not_updated)
+        stale = _staleness(decision, last_session, now, not_updated, contradicted)
     else:
         # The stock cache is safe to delete; an unreachable provider can't
         # refill it, so the fill is the newest price known.
@@ -696,13 +706,15 @@ def calculate_portfolio(
     now: datetime,
     not_updated: AbstractSet[str] = frozenset(),
     reset: Reset | None = None,
+    contradicted: AbstractSet[str] = frozenset(),
 ) -> Portfolio:
     """
     The portfolio from the journal's `decisions` and `positions` and the
     cached `market`, as of `now`, held to the operator's `limits`; the
     peak and the kill switch run from the latest `reset`. `not_updated`
     names the tickers whose cache couldn't be brought up to date, for the
-    warnings.
+    warnings, and `contradicted` those whose cached closes the provider has
+    contradicted without replacing them: stale whatever their last session.
 
     """
     starting_capital = limits.starting_capital
@@ -717,7 +729,10 @@ def calculate_portfolio(
             continue
         fill = fills.get(decision.id)
         if fill is not None:
-            held.append(_hold(decision, plan, fill, market, costs, now, not_updated))
+            stale = decision.ticker in contradicted
+            held.append(
+                _hold(decision, plan, fill, market, costs, now, not_updated, stale)
+            )
             continue
         levels = plan_levels(plan, market.splits.get(decision.ticker, []))
         waiting.append(

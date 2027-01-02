@@ -402,6 +402,44 @@ async def test_a_rebuild_without_candles_keeps_valuing_the_position(
 
 
 @pytest.mark.anyio
+async def test_a_failed_rebuild_with_the_newest_session_marks_the_position_stale(
+    tmp_path: Path,
+) -> None:
+    # @AC3 @AC5
+    provider = fake(FILLED)
+    stored = provider.histories["ASML.AS"]
+    published = stored.candles.pop(-2)
+    cache = cache_for(provider, tmp_path)
+    cache.update("ASML.AS")
+    seed(cache, planned_call(B))
+    before = await get_portfolio(cache)
+    stored.candles.insert(-1, published)
+    provider.histories["ASML.AS"] = History(
+        [Candle(c.date, *(p / 2 for p in c[1:5]), c.volume) for c in stored.candles],
+        [],
+        [Split(published.date, 2.0)],
+    )
+    provider.empty_full_history = True
+
+    content = await get_portfolio(cache)
+
+    assert content["totals"]["total_value"] == before["totals"]["total_value"]
+    (held,) = content["open"]
+    assert (held["last_close"], held["based_on"]) == (
+        QUIET_CLOSE,
+        DAYS[-1].isoformat(),
+    )
+    assert held["is_current"] is False
+    assert "may be out of date" in held["warning"]
+    assert "ASML.AS" in content["note"]
+
+    provider.empty_full_history = False
+    (held,) = (await get_portfolio(cache))["open"]
+
+    assert (held["last_close"], held["is_current"]) == (QUIET_CLOSE / 2, True)
+
+
+@pytest.mark.anyio
 async def test_a_split_position_is_shown_in_todays_prices(tmp_path: Path) -> None:
     # @AC3
     provider = fake(FILLED)
