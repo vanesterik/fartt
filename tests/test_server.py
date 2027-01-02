@@ -291,6 +291,59 @@ async def test_a_rebuild_without_candles_serves_the_cache_as_stale(
     assert (content["is_current"], content["warning"]) == (True, None)
 
 
+def gap_then_empty_rebuild(tmp_path: Path, change: str) -> StockCache:
+    """
+    A cache holding the newest session but not 10-28, and a provider that
+    then publishes it with a split on that day, or amends the newest close,
+    and answers the full history without any prices.
+
+    """
+    fake = provider(sessions("XAMS", 5))
+    stored = fake.histories["ASML.AS"]
+    published = stored.candles.pop(3)
+    cache = cache_for(fake, tmp_path)
+    cache.update("ASML.AS")
+    cache.update("IWDA.AS")
+    stored.candles.insert(3, published)
+    if change == "split":
+        stored.splits.append(Split(published.date, 2.0))
+    else:
+        stored.candles[4] = stock_candle(date(2026, 10, 29), 90.0)
+    fake.empty_full_history = True
+    return cache
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", ["split", "amended"])
+async def test_a_failed_rebuild_is_stale_with_the_newest_session_cached(
+    tmp_path: Path, change: str
+) -> None:
+    # @AC2 @AC5
+    cache = gap_then_empty_rebuild(tmp_path, change)
+    fake = cache.provider
+    assert isinstance(fake, FakeProvider)
+
+    content = (await call(cache, {"ticker": "ASML.AS"})).structured_content
+
+    assert content["rows"][-1][:1] == ["2026-10-29"]
+    assert content["rows"][-1][4] == 104.0
+    assert content["is_current"] is False
+    assert "may be out of date" in content["warning"]
+    assert "behind" not in content["warning"]
+
+    # An outage afterwards doesn't make the contradicted cache current again.
+    fake.reachable = False
+    content = (await call(cache, {"ticker": "ASML.AS"})).structured_content
+    assert content["is_current"] is False
+
+    fake.reachable = True
+    fake.empty_full_history = False
+    content = (await call(cache, {"ticker": "ASML.AS"})).structured_content
+
+    assert content["rebuilt"] is not None
+    assert (content["is_current"], content["warning"]) == (True, None)
+
+
 @pytest.mark.anyio
 async def test_an_unreachable_provider_and_no_cache_is_a_tool_error(
     tmp_path: Path,
@@ -1789,6 +1842,21 @@ async def test_a_rebuild_without_candles_records_nothing(tmp_path: Path) -> None
     cache.update("IWDA.AS")
     fake.histories["ASML.AS"].splits.append(Split(date(2026, 10, 29), 2.0))
     fake.empty_full_history = True
+
+    result = await record(cache)
+
+    assert result.is_error
+    assert "ASML.AS's newest close (2026-10-29)" in result.content[0].text
+    assert not journal_path(cache).exists()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", ["split", "amended"])
+async def test_a_failed_rebuild_with_the_newest_session_records_nothing(
+    tmp_path: Path, change: str
+) -> None:
+    # @AC4
+    cache = gap_then_empty_rebuild(tmp_path, change)
 
     result = await record(cache)
 

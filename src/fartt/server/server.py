@@ -1905,6 +1905,7 @@ def portfolio_on_cache(
         cache.clock(),
         not_updated,
         resets[-1] if resets else None,
+        {ticker for ticker in tickers if cache.awaits_rebuild(ticker)},
     )
     any_plans = any(decision.plan is not None for decision in decisions)
     return portfolio, any_plans
@@ -1977,9 +1978,16 @@ def _snapshot(tool: str, cache: StockCache, ticker: str, count: int) -> Snapshot
 
     newest = cache.newest_closed_session(ticker)
     last = candles[-1].date
-    is_current = last == newest
+    contradicted = cache.awaits_rebuild(ticker)
+    is_current = last == newest and not contradicted
     warning = None
-    if update is None and not is_current:
+    if contradicted and last == newest:
+        warning = (
+            "The data provider gave no prices when the cached history had to "
+            f"be rebuilt, so these cached sessions through {last.isoformat()} "
+            "may be out of date. Try again later."
+        )
+    elif update is None and not is_current:
         behind = len(missing_sessions(listing.exchange, [last, newest])) + 1
         warning = (
             f"The data provider is unreachable, so these are cached sessions "

@@ -86,6 +86,25 @@ async def plan_trade(cache: StockCache, **changes: Any) -> Any:
 
 
 @pytest.mark.anyio
+async def test_a_failed_rebuild_with_the_newest_session_refuses_a_plan(
+    tmp_path: Path,
+) -> None:
+    fake = provider()
+    stored = fake.histories["ASML.AS"]
+    published = stored.candles.pop(-2)
+    cache = cache_for(fake, tmp_path)
+    cache.update("ASML.AS")
+    stored.candles.insert(-1, published)
+    stored.splits.append(Split(published.date, 2.0))
+    fake.empty_full_history = True
+
+    result = await plan_trade(cache)
+
+    assert result.is_error
+    assert "ASML.AS's newest close (2026-10-29)" in result.content[0].text
+
+
+@pytest.mark.anyio
 async def test_plan_trade_returns_the_sized_plan_and_records_nothing(
     tmp_path: Path,
 ) -> None:
