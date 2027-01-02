@@ -2,8 +2,8 @@
 The integration tests start the server over stdio, as Claude Code does. Most
 run it on the checked-in snapshot (`snapshot.py`) with its clock pinned and
 Yahoo out of reach: offline, so they're fast and don't fail when Yahoo does.
-Every test here is marked `integration`; the one that fills an empty folder
-from Yahoo is also marked `network` and runs only with `task test:integration`.
+Every test here is marked `integration`; those that ask Yahoo are also marked
+`network` and run only with `task test:integration`.
 """
 
 import shutil
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.risk import copy_risk_config
+from tests.integration.config import copy_configs
 from tests.integration.snapshot import SNAPSHOT_DIR
 
 
@@ -28,18 +28,16 @@ def seeded_assets(tmp_path: Path) -> Path:
     """
     This test's own assets folder, a copy of the snapshot: current at the
     pinned clock, so the server fetches nothing, and free to change. It holds
-    a copy of the checked-in risk config, which the server needs to start.
+    copies of the checked-in config files.
     """
     shutil.copytree(SNAPSHOT_DIR / "stocks", tmp_path / "stocks")
-    copy_risk_config(tmp_path)
-    return tmp_path
+    return copy_configs(tmp_path)
 
 
 @pytest.fixture
 def empty_assets(tmp_path: Path) -> Path:
     """
-    This test's own assets folder with nothing cached: only a copy of the
-    checked-in risk config, which the server needs to start.
+    This test's own assets folder with nothing cached: only copies of the
+    checked-in config files.
     """
-    copy_risk_config(tmp_path)
-    return tmp_path
+    return copy_configs(tmp_path)
