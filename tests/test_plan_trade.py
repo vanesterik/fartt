@@ -36,6 +36,7 @@ from tests.test_server import (
 
 # Euronext Amsterdam has closed (plus margin) for 2026-10-30.
 AFTER_CLOSE_30 = datetime(2026, 10, 30, 21, 0, tzinfo=UTC)
+INGA = Listing("INGA.AS", "ING Groep N.V.", "EUR", "XAMS")
 EURUSD = Listing("EURUSD=X", "EUR/USD", "USD", "24/5")
 RATE = 1.16
 # 30 sessions closing 100, 101, ... 129, each ranging 2 around its close: ATR 2.
@@ -55,11 +56,18 @@ def provider(
     return FakeProvider(
         histories={
             "ASML.AS": history(sessions("XAMS", count, last=asml_last)),
+            "INGA.AS": history(sessions("XAMS", 30)),
             "AAPL": history(sessions("XNYS", 30)),
             "IWDA.AS": history(sessions("XAMS", 30), first=50.0),
             "EURUSD=X": fx_history(sessions("24/5", 30, last=rate_last)),
         },
-        listings={"ASML.AS": ASML, "AAPL": AAPL, "IWDA.AS": IWDA, "EURUSD=X": EURUSD},
+        listings={
+            "ASML.AS": ASML,
+            "INGA.AS": INGA,
+            "AAPL": AAPL,
+            "IWDA.AS": IWDA,
+            "EURUSD=X": EURUSD,
+        },
         now=AFTER_CLOSE,
     )
 
@@ -568,8 +576,9 @@ async def test_plan_trade_sizes_on_the_total_value_after_a_realised_loss(
 
 
 def waiting_calls(count: int) -> list[DecisionDraft]:
-    """Buys on ASML.AS whose plans (entry 600) wait from 2026-10-30 on."""
-    return [decision_draft(plan=buy_plan()) for _ in range(count)]
+    """Buys on INGA.AS whose plans (entry 600) wait from 2026-10-30 on."""
+    plan = buy_plan(ticker="INGA.AS")
+    return [decision_draft(ticker="INGA.AS", plan=plan) for _ in range(count)]
 
 
 def reserved_each() -> float:
@@ -648,8 +657,9 @@ def trip(cache: StockCache) -> None:
 
 
 def small_waiting_calls(count: int) -> list[DecisionDraft]:
-    """Buys on ASML.AS of 1 share at 600, waiting from 2026-10-30 on."""
-    return [decision_draft(plan=buy_plan(portfolio_value=3100.0)) for _ in range(count)]
+    """Buys on INGA.AS of 1 share at 600, waiting from 2026-10-30 on."""
+    plan = buy_plan(ticker="INGA.AS", portfolio_value=3100.0)
+    return [decision_draft(ticker="INGA.AS", plan=plan) for _ in range(count)]
 
 
 @pytest.mark.anyio
@@ -731,7 +741,7 @@ async def test_record_decision_with_a_plan_is_refused_at_eight(
     seed(cache, *small_waiting_calls(7))
     accepted = await record(cache, plan=PLAN)
 
-    refused = await record(cache, plan=PLAN)
+    refused = await record(cache, ticker="AAPL", plan=PLAN)
 
     assert not accepted.is_error, accepted.content
     assert refused.is_error
