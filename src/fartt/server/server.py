@@ -149,6 +149,7 @@ from fartt.portfolio import (
     calculate_portfolio,
     refuse_beyond_free_cash,
     refuse_beyond_open_positions,
+    refuse_when_held,
     refuse_when_tripped,
     refuse_when_unknown,
 )
@@ -2998,9 +2999,10 @@ def _plan_on(
     The plan for `request` on a current snapshot of the stock's whole
     history, sized on the portfolio's total value, or a ToolError saying
     which check or limit it breaks, that the kill switch has tripped, that
-    the open-position limit is reached, or that it doesn't fit the free
-    cash, in that order. Before all of them, no plan is made while the
-    session of a split the candles are rescaled for hasn't closed.
+    the company is already in the portfolio, that the open-position limit
+    is reached, or that it doesn't fit the free cash, in that order. Before
+    all of them, no plan is made while the session of a split the candles
+    are rescaled for hasn't closed.
     record_decision plans on the snapshot it stamps the call with, so the
     call and its plan are one session.
 
@@ -3017,6 +3019,12 @@ def _plan_on(
                 "new shares per old) and that session hasn't closed: plan again "
                 "after its close. Nothing was recorded."
             )
+    reader = _CachedReader(tool, cache)
+    names = {
+        held: found.name
+        for held in {p.ticker for p in (*portfolio.open, *portfolio.waiting)}
+        if (found := reader.listing(held)) is not None
+    }
     atr = calculate_indicators(candles).atr
     rate, rate_session, rate_is_current = None, None, True
     pair = fx_pair(listing.currency)
@@ -3044,6 +3052,7 @@ def _plan_on(
             costs=risk_config.costs,
         )
         refuse_when_tripped(portfolio.kill_switch)
+        refuse_when_held(ticker, listing.name, portfolio, names)
         refuse_beyond_open_positions(portfolio.limits)
         refuse_beyond_free_cash(plan, totals)
     except PlanRefused as error:
@@ -4044,7 +4053,9 @@ def build_server(
         plus buy costs is more than the free cash, is refused saying which.
         While the kill switch has tripped or can't be judged, or the open
         positions and waiting plans together reach the open-position limit,
-        every plan is refused; only the operator can reset the switch.
+        every plan is refused; only the operator can reset the switch. So
+        is a plan on a company with an open position or a waiting plan, also
+        on another of its listings.
         No call is recorded: try prices as often as needed, then pass the
         plan to record_decision with the buy.
         """
