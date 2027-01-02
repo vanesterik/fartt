@@ -1,9 +1,11 @@
 import json
+from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
+from loguru import logger
 from mcp import Client
 
 from fartt.data import Candle, Dividend, History, Listing
@@ -849,3 +851,170 @@ async def test_a_closed_plan_is_scored_past_an_unpublished_benchmark_close(
 
     assert [plan["id"] for plan in content["plans_scored"]] == [1]
     assert content["note"].endswith("IWDA.AS 2026-09-10.")
+
+
+class FailingJournal(Journal):
+    """The disk is full once `scores_left` scores are stored."""
+
+    scores_left = 0
+
+    def append_score(self, score: Score) -> Score | None:
+        self._use_one()
+        return super().append_score(score)
+
+    def append_plan_score(self, score: PlanScore) -> PlanScore | None:
+        self._use_one()
+        return super().append_plan_score(score)
+
+    def _use_one(self) -> None:
+        if not self.scores_left:
+            raise OSError("disk full")
+        self.scores_left -= 1
+
+
+async def score_on(cache: StockCache, journal: Journal) -> Any:
+    server = build_server(cache, journal, RISK_CONFIG, MARKET_CONFIG, SCREEN_CONFIG)
+    async with Client(server) as client:
+        return await client.call_tool("score_decisions", {})
+
+
+@pytest.fixture
+def log() -> Iterator[list[str]]:
+    """The run's own log lines from INFO up, as `LEVEL message`."""
+    lines: list[str] = []
+    sink = logger.add(
+        lambda message: lines.append(message.rstrip("\n")),
+        format="{level} {message}",
+        level="INFO",
+        filter=lambda record: record["message"].startswith("score_decisions"),
+    )
+    yield lines
+    logger.remove(sink)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["call", "plan"])
+async def test_a_score_that_cant_be_stored_is_a_tool_error(
+    tmp_path: Path, log: list[str], kind: str
+) -> None:
+    # @AC3
+    cache = cache_for(fake(), tmp_path)
+    if kind == "call":
+        seed(cache, past_call())
+    else:
+        closed_plan(cache)
+    journal = FailingJournal(journal_of(cache).directory)
+
+    result = await score_on(cache, journal)
+
+    assert result.is_error
+    assert result.content[0].text.endswith(
+        f"The journal at {journal.path} can't be read or written: disk full. "
+        "Scores stored before this call stay stored. The operator must fix the "
+        "file; the server never rewrites it."
+    )
+    assert log == ["ERROR score_decisions #1: disk full"]
+
+
+@pytest.mark.anyio
+async def test_calls_stored_before_a_failing_plan_stay_stored(tmp_path: Path) -> None:
+    # @AC2: calls first, then plans.
+    cache = cache_for(fake(), tmp_path)
+    closed_plan(cache)
+    seed(cache, past_call())
+    journal = FailingJournal(journal_of(cache).directory)
+    journal.scores_left = 1
+
+    result = await score_on(cache, journal)
+
+    assert result.is_error
+    assert [line["decision_id"] for line in score_lines(cache)] == [2]
+    assert plan_score_lines(cache) == []
+
+
+@pytest.mark.anyio
+async def test_a_mixed_run_writes_and_logs_calls_then_plans(
+    tmp_path: Path, log: list[str]
+) -> None:
+    # @AC1 @AC2: #1 and #2 have closed plans, #2's the oldest; #3 can't be
+    # scored; #4 and #5 are due.
+    cache = cache_for(fake(), tmp_path)
+    closed_plan(cache)
+    seed(cache, decision_draft(plan=buy_plan()))
+    journal = journal_of(cache)
+    journal.append_fill(fill_line(2, session=FILLED))
+    journal.append_exit(exit_line(2, session=date(2026, 9, 9)))
+    seed(cache, past_call(ticker="XYZ.AS"), past_call(), past_call())
+
+    content = (await score_decisions(cache)).structured_content
+
+    lines = [json.loads(line) for line in journal.path.read_text().splitlines()]
+    assert [
+        (line["kind"], line["decision_id"])
+        for line in lines
+        if line["kind"] in ("score", "plan_score")
+    ] == [("score", 4), ("score", 5), ("plan_score", 2), ("plan_score", 1)]
+    assert [c["id"] for c in content["scored"]] == [4, 5]
+    assert [c["id"] for c in content["not_scored"]] == [3]
+    assert [p["id"] for p in content["plans_scored"]] == [2, 1]
+    assert content["running"] == 2
+    assert log == [
+        "WARNING score_decisions #3 XYZ.AS: Yahoo no longer lists XYZ.AS",
+        (
+            "INFO score_decisions: 2 scored, 1 not scored, 2 running, 0 already "
+            "scored; plans: 2 scored, 0 not scored, 0 already scored"
+        ),
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_plan_waits_when_the_benchmark_is_no_longer_listed(
+    tmp_path: Path, log: list[str]
+) -> None:
+    # @AC3
+    provider = fake()
+    del provider.histories["IWDA.AS"], provider.listings["IWDA.AS"]
+    cache = cache_for(provider, tmp_path)
+    closed_plan(cache)
+
+    content = (await score_decisions(cache)).structured_content
+
+    assert content["plans_not_scored"] == [
+        {
+            "id": 1,
+            "ticker": "ASML.AS",
+            "exit_session": "2026-09-10",
+            "reason": "Yahoo no longer lists IWDA.AS",
+        }
+    ]
+    assert log[0] == "WARNING score_decisions plan #1: Yahoo no longer lists IWDA.AS"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["call", "plan"])
+async def test_a_score_another_run_stored_still_names_the_close_carried(
+    tmp_path: Path, kind: str
+) -> None:
+    # @AC1
+    class RacedJournal(Journal):
+        def append_score(self, score: Score) -> Score | None:
+            super().append_score(score)
+            return None
+
+        def append_plan_score(self, score: PlanScore) -> PlanScore | None:
+            super().append_plan_score(score)
+            return None
+
+    missing = END if kind == "call" else CLOSED
+    cache = cache_for(fake(**{"IWDA.AS": without(missing, 50.0)}), tmp_path)
+    if kind == "call":
+        seed(cache, past_call())
+    else:
+        closed_plan(cache)
+
+    result = await score_on(cache, RacedJournal(journal_of(cache).directory))
+
+    content = result.structured_content
+    assert content["scored"] == content["plans_scored"] == []
+    assert content["already_scored"] + content["plans_already_scored"] == 1
+    assert content["note"].endswith(f"IWDA.AS {missing.isoformat()}.")
