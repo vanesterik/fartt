@@ -372,6 +372,36 @@ async def test_a_split_changes_neither_the_total_nor_the_recorded_fill(
 
 
 @pytest.mark.anyio
+async def test_a_rebuild_without_candles_keeps_valuing_the_position(
+    tmp_path: Path,
+) -> None:
+    # @AC3 @AC5
+    provider = fake(FILLED)
+    cache = cache_for(provider, tmp_path)
+    seed(cache, planned_call(B))
+    before = await get_portfolio(cache)
+    split_ten_for_one(provider)
+    provider.empty_full_history = True
+
+    content = await get_portfolio(cache)
+
+    assert content["totals"]["total_value"] == before["totals"]["total_value"]
+    (held,) = content["open"]
+    assert (held["last_close"], held["based_on"]) == (
+        QUIET_CLOSE,
+        DAYS[-1].isoformat(),
+    )
+    assert held["is_current"] is False
+    assert "couldn't bring ASML.AS up to date" in held["warning"]
+    assert content["kill_switch"]["tripped"] is False
+
+    provider.empty_full_history = False
+    (held,) = (await get_portfolio(cache))["open"]
+
+    assert (held["last_close"], held["is_current"]) == (QUIET_CLOSE / 10, True)
+
+
+@pytest.mark.anyio
 async def test_a_split_position_is_shown_in_todays_prices(tmp_path: Path) -> None:
     # @AC3
     provider = fake(FILLED)

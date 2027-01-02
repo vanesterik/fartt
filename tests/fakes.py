@@ -83,6 +83,7 @@ class FakeProvider:
         self.reachable = True
         self.unreachable: set[str] = set()  # Tickers it can't answer for alone
         self.fail_on_full_history = False
+        self.empty_full_history = False  # A full history without any prices
         self.history_calls: list[tuple[str, date | None]] = []
         self.statements: dict[str, Fundamentals] = {}
         self.fundamentals_calls: list[str] = []
@@ -110,6 +111,8 @@ class FakeProvider:
         self.history_calls.append((ticker, start))
         if start is None and self.fail_on_full_history:
             raise ProviderUnavailable("Fake provider failed on the full history")
+        if start is None and self.empty_full_history:
+            return History([], [], [])
         exchange = self.listings[ticker].exchange
         newest = newest_closed_session(exchange, self.now)
         today = exchange_date(exchange, self.now)

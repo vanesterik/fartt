@@ -362,6 +362,43 @@ def test_an_empty_refetch_counts_as_no_answer(
     assert cache.latest("AAPL", 10) == before
 
 
+def cached_files(cache: StockCache) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in cache.directory("AAPL").iterdir()}
+
+
+@pytest.mark.parametrize("change", ["split", "amended", "listing missing"])
+def test_a_rebuild_without_candles_keeps_the_cache_and_is_tried_again(
+    cache: StockCache, provider: FakeProvider, change: str
+) -> None:
+    # @AC1 @AC5
+    provider.histories["AAPL"].splits.append(Split(DAYS[1], 2.0))
+    before = filled(cache, provider)
+    events = cache.events("AAPL")
+    assert events == ([Dividend(DAYS[1], 0.26)], [Split(DAYS[1], 2.0)])
+    if change == "split":
+        provider.histories["AAPL"].splits.append(Split(DAYS[3], 4.0))
+    elif change == "amended":
+        provider.histories["AAPL"].candles[2] = stock_candle(DAYS[2], 102.5)
+    else:
+        (cache.directory("AAPL") / "listing.json").unlink()
+    files = cached_files(cache)
+    provider.empty_full_history = True
+
+    for _ in range(2):
+        with pytest.raises(ProviderUnavailable, match="No candles for AAPL"):
+            cache.update("AAPL")
+        assert cached_files(cache) == files
+    assert cache.latest("AAPL", 10) == before
+    assert cache.events("AAPL") == events
+
+    provider.empty_full_history = False
+
+    assert cache.update("AAPL").rebuilt is not None
+    assert cache.latest("AAPL", 10) == provider.histories["AAPL"].candles
+    assert cache.events("AAPL")[1] == provider.histories["AAPL"].splits
+    assert cache.update("AAPL") == UpdateResult(0, None, False)
+
+
 def test_an_interrupted_split_rebuild_is_redone(
     cache: StockCache, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -820,3 +857,22 @@ def test_an_interrupted_rebuild_for_a_late_split_is_redone(
     assert cache.update("AAPL").rebuilt is not None
     assert cache.latest("AAPL", 100) == provider.histories["AAPL"].candles
     assert cache.events("AAPL")[1] == [split]
+
+
+def test_an_interrupted_rebuild_survives_an_answer_without_candles(
+    cache: StockCache, provider: FakeProvider
+) -> None:
+    # The marker of a rebuild that has to finish stands until one does.
+    provider.now = AFTER_CLOSE
+    provider.histories["AAPL"] = long_history()
+    cache.update("AAPL")
+    (cache.directory("AAPL") / stock_cache.REBUILDING).touch()
+    provider.empty_full_history = True
+
+    with pytest.raises(ProviderUnavailable):
+        cache.update("AAPL")
+    assert cache.latest("AAPL", 100) == long_history().candles
+
+    provider.empty_full_history = False
+    assert cache.update("AAPL").rebuilt == "rebuild interrupted"
+    assert cache.update("AAPL") == UpdateResult(0, None, False)

@@ -116,7 +116,9 @@ class StockCache:
         `PUBLISH_SESSIONS` sessions before the last cached one and add every
         session the cache misses; while one of those is missing the provider
         is asked even when the newest session is cached. A fill without cached
-        candles that gets none raises `NoHistory` and writes nothing.
+        candles that gets none raises `NoHistory` and writes nothing. A rebuild
+        that gets none raises `ProviderUnavailable` and writes nothing, so the
+        next update tries it again.
 
         """
         ticker = normalise_ticker(ticker)
@@ -271,6 +273,9 @@ class StockCache:
     def _rebuild(self, ticker: str, reason: str, late: bool = False) -> UpdateResult:
         listing = self.provider.listing(ticker)
         history = self.provider.history(ticker, None)
+        if not history.candles:
+            # The cache holds candles, so an answer without any is no answer.
+            raise ProviderUnavailable(f"No candles for {ticker} in its full history")
         self._write_all(ticker, listing, history, late)
         return UpdateResult(len(history.candles), reason, True)
 

@@ -14,6 +14,7 @@ from fartt.data import (
     History,
     Listing,
     Quote,
+    Split,
     exchange_calendar,
     session_after,
 )
@@ -251,6 +252,43 @@ async def test_an_unreachable_provider_serves_the_cache_with_a_warning(
     assert content["is_current"] is False
     assert "2 sessions behind" in content["warning"]
     assert content["new_candles"] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("change", ["split", "amended"])
+async def test_a_rebuild_without_candles_serves_the_cache_as_stale(
+    tmp_path: Path, change: str
+) -> None:
+    # @AC2 @AC5
+    fake = provider(sessions("XAMS", 5), now=AFTER_CLOSE_27)
+    cache = cache_for(fake, tmp_path)
+    cache.update("ASML.AS")
+    fake.now = AFTER_CLOSE
+    stored = fake.histories["ASML.AS"]
+    if change == "split":
+        stored.splits.append(Split(date(2026, 10, 29), 2.0))
+    else:
+        stored.candles[2] = stock_candle(date(2026, 10, 27), 90.0)
+    fake.empty_full_history = True
+
+    result = await call(cache, {"ticker": "ASML.AS", "count": 2})
+
+    assert not result.is_error, result.content
+    content = result.structured_content
+    assert [(row[0], row[4]) for row in content["rows"]] == [
+        ("2026-10-26", 101.0),
+        ("2026-10-27", 102.0),
+    ]
+    assert content["is_current"] is False
+    assert "2 sessions behind" in content["warning"]
+    assert (content["new_candles"], content["rebuilt"]) == (0, None)
+
+    fake.empty_full_history = False
+    content = (await call(cache, {"ticker": "ASML.AS"})).structured_content
+
+    assert content["rebuilt"] is not None
+    assert len(content["rows"]) == 5
+    assert (content["is_current"], content["warning"]) == (True, None)
 
 
 @pytest.mark.anyio
@@ -1738,6 +1776,24 @@ async def test_a_newest_close_that_is_not_cached_records_nothing(
     text = result.content[0].text
     assert f"{behind}'s newest close (2026-10-29)" in text
     assert "Try again later" in text
+    assert not journal_path(cache).exists()
+
+
+@pytest.mark.anyio
+async def test_a_rebuild_without_candles_records_nothing(tmp_path: Path) -> None:
+    # @AC4
+    fake = provider(sessions("XAMS", 5), now=AFTER_CLOSE_27)
+    cache = cache_for(fake, tmp_path)
+    cache.update("ASML.AS")
+    fake.now = AFTER_CLOSE
+    cache.update("IWDA.AS")
+    fake.histories["ASML.AS"].splits.append(Split(date(2026, 10, 29), 2.0))
+    fake.empty_full_history = True
+
+    result = await record(cache)
+
+    assert result.is_error
+    assert "ASML.AS's newest close (2026-10-29)" in result.content[0].text
     assert not journal_path(cache).exists()
 
 
