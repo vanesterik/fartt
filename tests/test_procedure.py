@@ -239,6 +239,40 @@ def test_the_analysis_starts_with_the_tickers_earlier_calls() -> None:
     assert PROMPT.index('get_decisions(ticker="ASML.AS")') < PROMPT.index("Step 1:")
 
 
+@pytest.mark.parametrize("source", ["screen", "named"])
+def test_an_open_call_on_another_listing_means_no_call(source: Source) -> None:
+    # @AC6
+    prompt = analysis_prompt("ASML.AS", source)
+    start = prompt.index("## Before step 1: earlier calls")
+    text = prompt[start : prompt.index("\n## ", start)]
+
+    assert "another listing of the company" in text
+    assert "on this or another listing" in text
+    assert "don't record a call" in text
+    assert "calls on one company are one bet" in text
+    assert "Name the ticker the open call is on in the report." in text
+
+
+def test_a_listing_that_couldnt_be_checked_doesnt_stop_the_call() -> None:
+    # @AC6
+    text = section("Before step 1")
+
+    assert "If the `note` says a ticker's company couldn't be checked" in text
+    assert "report that and go on with the analysis" in text
+    assert "still made and recorded, as long as no open call was found" in text
+
+
+def test_the_report_names_the_listing_of_an_earlier_call() -> None:
+    # @AC6
+    report = PROMPT[PROMPT.index("## Report") :]
+    earlier = report[
+        report.index("**Earlier calls**") : report.index("**What was recorded**")
+    ]
+
+    assert "the ticker of a call on another listing" in earlier
+    assert "any ticker that couldn't be checked" in earlier
+
+
 def test_step_8_ends_with_record_decision() -> None:
     assert "record_decision" in step_text(8)
 
@@ -366,7 +400,7 @@ def test_the_plan_section_reports_the_plan_or_why_there_is_none() -> None:
 
 @pytest.mark.parametrize("source", ["screen", "named"])
 def test_the_prompt_stays_readable_in_one_go(source: Source) -> None:
-    assert len(analysis_prompt("ASML.AS", source).split()) < 3000
+    assert len(analysis_prompt("ASML.AS", source).split()) < 3100
 
 
 @pytest.mark.parametrize(

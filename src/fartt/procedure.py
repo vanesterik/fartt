@@ -340,8 +340,9 @@ _REPORT_DETAILS = (
         '"not run: named by the operator".'
     ),
     (
-        f"what `{EARLIER_CALLS_TOOL}` returned, and whether the evidence has "
-        "changed since an open call."
+        f"what `{EARLIER_CALLS_TOOL}` returned, with the ticker of a call on "
+        "another listing, whether the evidence has changed since an open call, "
+        "and any ticker that couldn't be checked."
     ),
     (
         "the journal `id` and `horizon_ends`, for a buy the plan's `valid_for` "
@@ -408,10 +409,15 @@ looking for evidence that confirms a pattern you think you see.
 
 ## Before step 1: earlier calls
 Call `{EARLIER_CALLS_TOOL}(ticker="{ticker}")` and mention its calls in the \
-report. If one is still open (`status: open`, whatever `horizon_passed` says), \
-run the full analysis and say whether the evidence has changed since that \
-call, but don't record a call: two overlapping calls on one stock are one bet \
-counted twice in `get_performance`.
+report. They can be on another listing of the company: each has the `ticker` it \
+was recorded on. If one is still open (`status: open`, whatever `horizon_passed` \
+says), on this or another listing, run the full analysis and say whether the \
+evidence has changed since that call, but don't record a call: two overlapping \
+calls on one company are one bet counted twice in `get_performance`. Name the \
+ticker the open call is on in the report.
+If the `note` says a ticker's company couldn't be checked, report that and go on \
+with the analysis: the call is still made and recorded, as long as no open call \
+was found.
 
 ## The steps
 Report every step, never silently leave one out. Don't fill in what the tools \
