@@ -276,6 +276,9 @@ CHARTS_DIR = "charts"
 # regime.
 MAX_DECISIONS = 10
 MAX_DECISIONS_CHARS = 71_000
+# The tickers get_decisions' note names when their company can't be checked:
+# 50 are about 500 characters, which fit under that bound beside ten calls.
+MAX_UNCHECKED = 50
 # A scored call or plan is about 200 characters and one not scored about
 # 150, so 50 of each stay well under the limit. Every score is stored either
 # way.
@@ -802,7 +805,10 @@ class DecisionsResult(BaseModel):
     )
     note: str | None = Field(
         default=None,
-        description="Why the list is empty or cut short, if it is.",
+        description=(
+            "Why the list is empty or cut short, if it is, and the tickers whose "
+            "company couldn't be checked: calls on another listing could be missing."
+        ),
     )
 
 
@@ -1340,6 +1346,57 @@ def _one_decision(
     return DecisionsResult(
         decisions=[_entry(found[0], scores, positions, cache.clock(), brief=False)],
         total=1,
+    )
+
+
+def _company_name(cache: StockCache, ticker: str) -> str | None:
+    """
+    The company's full name from the cached listing, else from the provider;
+    `None` when neither has it. A name it asked for isn't stored.
+
+    """
+    try:
+        cached = cache.listing(ticker)
+    except CACHE_ERRORS as error:
+        # Reading the journal doesn't depend on a damaged cache file.
+        logger.warning(f"get_decisions {ticker}: {error}")
+        cached = None
+    if cached is not None:
+        return cached.name
+    try:
+        return cache.provider.listing(ticker).name
+    except (UnknownTicker, ProviderUnavailable, UnsupportedExchange) as error:
+        logger.warning(f"get_decisions {ticker}: {error}")
+        return None
+
+
+def _company_tickers(
+    cache: StockCache, ticker: str, called: AbstractSet[str]
+) -> tuple[set[str], list[str]]:
+    """
+    `ticker` and those of the `called` tickers on the same company (the same
+    full name), and the tickers whose name can't be had. Names are only looked
+    up when there's another ticker to compare with.
+
+    """
+    others = sorted(called - {ticker})
+    if not others:
+        return {ticker}, []
+    name = _company_name(cache, ticker)
+    if name is None:
+        return {ticker}, [ticker]
+    names = {other: _company_name(cache, other) for other in others}
+    same = {other for other, found in names.items() if found == name}
+    return {ticker} | same, [other for other, found in names.items() if found is None]
+
+
+def _unchecked_note(unchecked: list[str]) -> str:
+    named = ", ".join(unchecked[:MAX_UNCHECKED])
+    if len(unchecked) > MAX_UNCHECKED:
+        named += f" and {len(unchecked) - MAX_UNCHECKED} more"
+    return (
+        f"Couldn't check which company {named} belongs to: no name is cached and "
+        "Yahoo gave none. Calls on another listing of the company could be missing."
     )
 
 
@@ -4500,9 +4557,7 @@ def build_server(
         )
         return recorded
 
-    @server.tool(
-        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False)
-    )
+    @server.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def get_decisions(
         status: Annotated[
             StatusFilter | None,
@@ -4518,8 +4573,9 @@ def build_server(
             str | None,
             Field(
                 description=(
-                    "Only the calls on this ticker, in Yahoo's format: AAPL, "
-                    "ASML.AS. Leave out for every ticker."
+                    "Only the calls on this ticker's company, on any of its "
+                    "listings, in Yahoo's format: AAPL, ASML.AS. Leave out for "
+                    "every ticker."
                 )
             ),
         ] = None,
@@ -4547,8 +4603,12 @@ def build_server(
     ) -> DecisionsResult:
         """
         Read the journal back: the calls record_decision recorded, newest
-        first, filtered by status and ticker. A call is open until
-        score_decisions scores it; horizon_passed says whether it's due. A
+        first, filtered by status and ticker. A ticker finds the calls on
+        every listing of its company (the same full name at Yahoo), each with
+        the ticker it was recorded on; a name that isn't cached is asked from
+        Yahoo, and the note names a ticker that couldn't be checked. Nothing
+        is written. A call is open until score_decisions scores it;
+        horizon_passed says whether it's due. A
         scored call carries its score. A buy's trade plan is listed in
         summary; ask for the call by id for the whole plan, costs and
         limits included. A call's market regime is listed in short too; by id
@@ -4586,26 +4646,38 @@ def build_server(
         except CACHE_ERRORS as error:
             raise _journal_unreadable("get_decisions", journal.path, error) from error
 
+        found = [
+            decision
+            for decision in reversed(decisions)
+            if status == "all" or _status(decision, scores) == status
+        ]
+        unchecked: list[str] = []
+        if ticker is not None:
+            company, unchecked = _company_tickers(
+                cache, ticker, {decision.ticker for decision in found}
+            )
+            found = [decision for decision in found if decision.ticker in company]
         now = cache.clock()
         matching = [
-            _entry(decision, scores, positions, now, brief=True)
-            for decision in reversed(decisions)
-            if (ticker is None or decision.ticker == ticker)
-            and (status == "all" or _status(decision, scores) == status)
+            _entry(decision, scores, positions, now, brief=True) for decision in found
         ]
         logger.info(
             f"get_decisions status={status} ticker={ticker}: {len(matching)} match"
         )
-        note = None
+        notes: list[str] = []
         if not matching:
-            note = _no_match_note(status, ticker, bool(scores))
+            notes.append(_no_match_note(status, ticker, bool(scores)))
         elif len(matching) > limit:
-            note = (
+            notes.append(
                 f"Showing the newest {limit} of {len(matching)} matching calls. "
                 "Narrow the list with ticker or status."
             )
+        if unchecked:
+            notes.append(_unchecked_note(unchecked))
         return DecisionsResult(
-            decisions=matching[:limit], total=len(matching), note=note
+            decisions=matching[:limit],
+            total=len(matching),
+            note=" ".join(notes) or None,
         )
 
     @server.tool(

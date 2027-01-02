@@ -84,6 +84,7 @@ class FakeProvider:
         self.unreachable: set[str] = set()  # Tickers it can't answer for alone
         self.fail_on_full_history = False
         self.empty_full_history = False  # A full history without any prices
+        self.listing_calls: list[str] = []
         self.history_calls: list[tuple[str, date | None]] = []
         self.statements: dict[str, Fundamentals] = {}
         self.fundamentals_calls: list[str] = []
@@ -102,6 +103,7 @@ class FakeProvider:
 
     def listing(self, ticker: str) -> Listing:
         ticker = normalise_ticker(ticker)
+        self.listing_calls.append(ticker)
         self._check(ticker)
         return self.listings[ticker]
 
