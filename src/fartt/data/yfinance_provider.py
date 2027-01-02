@@ -51,6 +51,7 @@ from fartt.data.types import (
 )
 
 _PRICES = ("Open", "High", "Low", "Close")
+_ACTIONS = ("Dividends", "Stock Splits")
 # How many news items to ask for; Yahoo gives at most about 130.
 _NEWS_ITEMS = 200
 # Yahoo's `quoteType`s that are funds, which don't report earnings.
@@ -733,8 +734,10 @@ def _positive(value: object) -> float | None:
 def _rows(frame: pd.DataFrame) -> Iterator[tuple[date, dict[str, float]]]:
     # Each row's date is the index's date in its own (the exchange's) time
     # zone, which is the session date. Yahoo sometimes returns two rows for
-    # one session (a midnight row and a later one); the later one wins.
-    # Missing action columns count as 0.
+    # one session (a midnight row and a later one); the later one wins, but a
+    # dividend or split only the earlier one holds is kept. They're never added
+    # up: the same amount on both rows is one dividend. Missing action columns
+    # count as 0.
     frame = frame.sort_index()
     index = pd.DatetimeIndex(frame.index)
     sessions: dict[date, dict[str, float]] = {}
@@ -742,9 +745,14 @@ def _rows(frame: pd.DataFrame) -> Iterator[tuple[date, dict[str, float]]]:
         row = {
             str(column): float(value) for column, value in frame.iloc[position].items()
         }
-        row.setdefault("Dividends", 0.0)
-        row.setdefault("Stock Splits", 0.0)
-        sessions[timestamp.date()] = row
+        day = timestamp.date()
+        earlier = sessions.get(day)
+        for action in _ACTIONS:
+            row.setdefault(action, 0.0)
+            # Not above 0 is also true of NaN.
+            if earlier is not None and not row[action] > 0:
+                row[action] = earlier[action]
+        sessions[day] = row
     yield from sessions.items()
 
 
